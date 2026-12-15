@@ -134,6 +134,9 @@ def _running(pid: int) -> bool:
 
 def test_installation_phases_preserve_source_bytes_and_isolate_privileges(tmp_path):
     harness = _harness(tmp_path)
+    path_timeout = harness["tools"] / "timeout"
+    path_timeout.write_text("#!/bin/sh\nexit 97\n")
+    path_timeout.chmod(0o755)
     result = _run(harness)
     assert result.returncode == 0, result.stdout + result.stderr
     calls = _calls(harness)
@@ -155,8 +158,15 @@ def test_installation_phases_preserve_source_bytes_and_isolate_privileges(tmp_pa
     sudo_calls = [
         json.loads(line) for line in harness["sudo_log"].read_text().splitlines()
     ]
-    supervised = [c for c in sudo_calls if "/usr/bin/timeout" in c]
+    supervised = [c for c in sudo_calls if "--signal=TERM" in c]
     assert len(supervised) == 1
+    selected = supervised[0][2]
+    assert selected in {"/usr/bin/timeout", "/usr/bin/gnutimeout"}
+    version = subprocess.check_output(
+        [selected, "--version"], env={"LC_ALL": "C"}, text=True
+    ).splitlines()[0]
+    assert version.startswith("timeout (GNU coreutils) ")
+    assert supervised[0][3:6] == ["--signal=TERM", "--kill-after=1s", "1s"]
     assert supervised[0][-2:] == ["install-deps", "chromium"]
     expected_digest = hashlib.sha256(harness["sources"].read_bytes()).hexdigest()
     diagnostics = harness["diagnostic"].read_text()
