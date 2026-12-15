@@ -5,7 +5,7 @@ import {
   MAX_REVIEW_COMMENT_CHARS,
   reviewDecisionOptions,
   type ReviewDecisionValue,
-  type ReviewDraft,
+  type ReviewDraftEdit,
   type ReviewDraftPersistenceReceipt,
   type ReviewDraftState,
 } from '../model/reviewDraft'
@@ -14,7 +14,7 @@ import { StateChip } from './StateChip'
 interface ReviewDecisionProps {
   dataMode: DataMode
   draftState: ReviewDraftState | null
-  onDraftChange: (patch: Partial<ReviewDraft>) => void
+  onDraftChange: (patch: ReviewDraftEdit) => void
 }
 
 function persistenceHint(receipt: ReviewDraftPersistenceReceipt): string {
@@ -120,6 +120,7 @@ export function ReviewDecision({ dataMode, draftState, onDraftChange }: ReviewDe
               {receipt.displayStatus}
             </span>
             {draft.updatedAt ? <> · updated {new Date(draft.updatedAt).toLocaleString()}</> : <> · not yet edited</>}
+            <> · case <code className="wb2-mono">{draft.caseBinding.sourcePath}</code></>
             <> · commit <code className="wb2-mono">{sourceCommitSha.slice(0, 12)}</code></>
           </p>
           <p className="wb2-action-hint" data-wb2-persistence-hint>{persistenceHint(receipt)}</p>

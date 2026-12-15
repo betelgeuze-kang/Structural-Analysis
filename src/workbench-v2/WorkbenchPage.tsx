@@ -30,8 +30,10 @@ import { getBenchmarkCatalog, isAccuracyComparable } from './model/benchmark/ben
 import { buildViewerUrl } from './model/viewerBridge'
 import {
   loadReviewDraftState,
+  reviewDraftCaseBinding,
+  reviewDraftCaseKey,
   updateReviewDraftState,
-  type ReviewDraft,
+  type ReviewDraftEdit,
   type ReviewDraftState,
 } from './model/reviewDraft'
 import { loadWorkbenchJob, type JobLoadResult } from './model/jobProvider'
@@ -163,23 +165,22 @@ function GeneralWorkbenchPage({
   )
   const reviewDraftStatesRef = useRef<ReadonlyMap<string, ReviewDraftState>>(reviewDraftStates)
 
-  const reviewSourceCommitSha = caseV2?.provenance.sourceCommitSha ?? null
-
-  const reviewDraftState = useMemo(() => {
-    if (!reviewSourceCommitSha) return null
-    return reviewDraftStates.get(reviewSourceCommitSha) ?? null
-  }, [reviewDraftStates, reviewSourceCommitSha])
+  const reviewCase = caseV2 && (state.dataMode === 'demo' || state.dataMode === 'live')
+    ? reviewDraftCaseBinding(state.dataMode, caseV2.provenance)
+    : null
+  const reviewKey = reviewCase ? reviewDraftCaseKey(reviewCase) : null
+  const reviewDraftState = reviewKey ? reviewDraftStates.get(reviewKey) ?? null : null
 
   useEffect(() => {
     setSelectedNativeFrameMemberId(null)
   }, [nativeFrameLoad.resultIr?.result_hash])
 
-  function updateReviewDraft(patch: Partial<ReviewDraft>): void {
-    if (!reviewSourceCommitSha) return
-    const current = reviewDraftStatesRef.current.get(reviewSourceCommitSha)
-      ?? loadReviewDraftState(reviewSourceCommitSha)
+  function updateReviewDraft(patch: ReviewDraftEdit): void {
+    if (!reviewCase || !reviewKey) return
+    const current = reviewDraftStatesRef.current.get(reviewKey)
+      ?? loadReviewDraftState(reviewCase)
     const next = new Map(reviewDraftStatesRef.current)
-    next.set(reviewSourceCommitSha, updateReviewDraftState(current, patch))
+    next.set(reviewKey, updateReviewDraftState(current, patch))
     reviewDraftStatesRef.current = next
     setReviewDraftStates(next)
   }
@@ -223,10 +224,11 @@ function GeneralWorkbenchPage({
         setSourceLabel(res.sourcePath)
         if (res.status === 'ready' && res.caseV2) {
           const w = res.validation?.warnings ?? []
-          const reviewCommitSha = res.caseV2.provenance.sourceCommitSha
-          if (!reviewDraftStatesRef.current.has(reviewCommitSha)) {
+          const caseBinding = reviewDraftCaseBinding(provider.mode, res.caseV2.provenance)
+          const caseKey = reviewDraftCaseKey(caseBinding)
+          if (!reviewDraftStatesRef.current.has(caseKey)) {
             const nextReviewStates = new Map(reviewDraftStatesRef.current)
-            nextReviewStates.set(reviewCommitSha, loadReviewDraftState(reviewCommitSha))
+            nextReviewStates.set(caseKey, loadReviewDraftState(caseBinding))
             reviewDraftStatesRef.current = nextReviewStates
             setReviewDraftStates(nextReviewStates)
           }

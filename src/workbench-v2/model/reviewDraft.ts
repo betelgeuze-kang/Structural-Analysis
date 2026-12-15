@@ -5,15 +5,29 @@
 // read/write and cannot claim a local save unless the serialized value was
 // written and read back from localStorage.
 
+import type { CaseProvenance } from './caseSchema'
+import type { ProviderMode } from './evidenceAdapter'
+
 export type ReviewDecisionValue = 'unreviewed' | 'pass' | 'review' | 'fail'
+
+export interface ReviewDraftCaseBinding {
+  readonly dataMode: ProviderMode
+  readonly sourcePath: string
+  readonly sourceSha256: string
+  readonly sourceCommitSha: string
+}
 
 export interface ReviewDraft {
   decision: ReviewDecisionValue
   comment: string
   reviewer: string
   updatedAt: string | null
+  /** Kept for existing export readers; the full reviewer scope is caseBinding. */
   sourceCommitSha: string
+  caseBinding: ReviewDraftCaseBinding
 }
+
+export type ReviewDraftEdit = Partial<Pick<ReviewDraft, 'decision' | 'comment' | 'reviewer'>>
 
 export const reviewDecisionOptions: { value: ReviewDecisionValue; label: string }[] = [
   { value: 'unreviewed', label: 'Unreviewed' },
@@ -22,7 +36,9 @@ export const reviewDecisionOptions: { value: ReviewDecisionValue; label: string 
   { value: 'fail', label: 'Fail (reviewer)' },
 ]
 
-export const REVIEW_DRAFT_STORAGE_POLICY = 'workbench_review_draft_storage_v1'
+export const REVIEW_DRAFT_STORAGE_POLICY = 'workbench_review_draft_storage_v2'
+// Do not read, migrate or delete legacy commit-only keys: they do not identify a case.
+export const REVIEW_DRAFT_STORAGE_PREFIX = 'wb2-review-draft-case:v2:'
 
 export const REVIEW_DRAFT_DISPLAY_STATUS = {
   saved: 'Saved locally',
@@ -97,14 +113,14 @@ interface StorageResolution {
   failure: StableFailure | null
 }
 
-const STORAGE_PREFIX = 'wb2-review-draft:'
 const MAX_SOURCE_COMMIT_CHARS = 256
+const MAX_SOURCE_PATH_CHARS = 4096
 export const MAX_REVIEWER_CHARS = 256
 export const MAX_REVIEW_COMMENT_CHARS = 20_000
 const MAX_SERIALIZED_DRAFT_CHARS = 32_768
 
 function freezeDraft(draft: ReviewDraft): ReviewDraft {
-  return Object.freeze({ ...draft })
+  return Object.freeze({ ...draft, caseBinding: Object.freeze({ ...draft.caseBinding }) })
 }
 
 function makeReceipt(
@@ -127,18 +143,29 @@ function makeState(draft: ReviewDraft, receipt: ReviewDraftPersistenceReceipt): 
   return Object.freeze({ draft: freezeDraft(draft), receipt })
 }
 
-export function defaultDraft(sourceCommitSha: string): ReviewDraft {
+export function reviewDraftCaseBinding(dataMode: ProviderMode, provenance: CaseProvenance): ReviewDraftCaseBinding {
+  const { sourcePath, sourceSha256, sourceCommitSha } = provenance
+  return { dataMode, sourcePath, sourceSha256, sourceCommitSha }
+}
+
+export function reviewDraftCaseKey(binding: ReviewDraftCaseBinding): string {
+  const { dataMode, sourcePath, sourceSha256, sourceCommitSha } = binding
+  return JSON.stringify([dataMode, sourcePath, sourceSha256, sourceCommitSha])
+}
+
+function defaultDraft(caseBinding: ReviewDraftCaseBinding): ReviewDraft {
   return freezeDraft({
     decision: 'unreviewed',
     comment: '',
     reviewer: '',
     updatedAt: null,
-    sourceCommitSha,
+    sourceCommitSha: caseBinding.sourceCommitSha,
+    caseBinding,
   })
 }
 
-function storageKey(sourceCommitSha: string): string {
-  return `${STORAGE_PREFIX}${sourceCommitSha}`
+function storageKey(caseBinding: ReviewDraftCaseBinding): string {
+  return REVIEW_DRAFT_STORAGE_PREFIX + reviewDraftCaseKey(caseBinding)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -155,6 +182,30 @@ function isValidSourceCommitSha(value: unknown): value is string {
     && value.length <= MAX_SOURCE_COMMIT_CHARS
 }
 
+function caseBindingFailure(binding: ReviewDraftCaseBinding): StableFailure | null {
+  if (!isValidSourceCommitSha(binding.sourceCommitSha)) {
+    return { code: 'review_draft_source_commit_invalid', path: '/draft/sourceCommitSha' }
+  }
+  if (
+    (binding.dataMode !== 'demo' && binding.dataMode !== 'live')
+    || typeof binding.sourcePath !== 'string' || !binding.sourcePath.trim()
+    || binding.sourcePath.length > MAX_SOURCE_PATH_CHARS
+    || typeof binding.sourceSha256 !== 'string'
+    || !/^sha256:[0-9a-f]{64}$/.test(binding.sourceSha256)
+  ) {
+    return { code: 'review_draft_case_binding_invalid', path: '/draft/caseBinding' }
+  }
+  return null
+}
+
+function matchesCaseBinding(value: unknown, expected: ReviewDraftCaseBinding): boolean {
+  return isRecord(value)
+    && value.dataMode === expected.dataMode
+    && value.sourcePath === expected.sourcePath
+    && value.sourceSha256 === expected.sourceSha256
+    && value.sourceCommitSha === expected.sourceCommitSha
+}
+
 function isTimestamp(value: unknown): value is string | null {
   return value === null || (
     typeof value === 'string'
@@ -164,17 +215,17 @@ function isTimestamp(value: unknown): value is string | null {
   )
 }
 
-function normalizedDraft(value: unknown, sourceCommitSha: string): ReviewDraft | null {
+function normalizedDraft(value: unknown, caseBinding: ReviewDraftCaseBinding): ReviewDraft | null {
   if (
     !isRecord(value)
-    || !isValidSourceCommitSha(sourceCommitSha)
+    || !matchesCaseBinding(value.caseBinding, caseBinding)
     || !isDecision(value.decision)
     || typeof value.comment !== 'string'
     || value.comment.length > MAX_REVIEW_COMMENT_CHARS
     || typeof value.reviewer !== 'string'
     || value.reviewer.length > MAX_REVIEWER_CHARS
     || !isTimestamp(value.updatedAt)
-    || value.sourceCommitSha !== sourceCommitSha
+    || value.sourceCommitSha !== caseBinding.sourceCommitSha
   ) {
     return null
   }
@@ -183,7 +234,8 @@ function normalizedDraft(value: unknown, sourceCommitSha: string): ReviewDraft |
     comment: value.comment,
     reviewer: value.reviewer,
     updatedAt: value.updatedAt,
-    sourceCommitSha,
+    sourceCommitSha: caseBinding.sourceCommitSha,
+    caseBinding,
   })
 }
 
@@ -230,9 +282,9 @@ function resolveStorage(options: ReviewDraftPersistenceOptions): StorageResoluti
   }
 }
 
-export function createReviewDraftState(sourceCommitSha: string): ReviewDraftState {
+function createReviewDraftState(caseBinding: ReviewDraftCaseBinding): ReviewDraftState {
   return makeState(
-    defaultDraft(sourceCommitSha),
+    defaultDraft(caseBinding),
     makeReceipt({
       ok: true,
       operation: 'initialize',
@@ -245,25 +297,26 @@ export function createReviewDraftState(sourceCommitSha: string): ReviewDraftStat
 }
 
 export function loadReviewDraftState(
-  sourceCommitSha: string,
+  caseBinding: ReviewDraftCaseBinding,
   options: ReviewDraftPersistenceOptions = {},
 ): ReviewDraftState {
-  const base = defaultDraft(sourceCommitSha)
-  if (!isValidSourceCommitSha(sourceCommitSha)) {
+  const base = defaultDraft(caseBinding)
+  const bindingFailure = caseBindingFailure(caseBinding)
+  if (bindingFailure) {
     return makeState(base, makeReceipt({
       ok: false,
       operation: 'read',
       status: 'blocked',
       displayStatus: REVIEW_DRAFT_DISPLAY_STATUS.unavailable,
       persistence: 'none',
-      errorCode: 'review_draft_source_commit_invalid',
-      errorPath: '/draft/sourceCommitSha',
+      errorCode: bindingFailure.code,
+      errorPath: bindingFailure.path,
     }))
   }
 
   const resolution = resolveStorage(options)
   if (!resolution.storage) {
-    if (!resolution.failure) return createReviewDraftState(sourceCommitSha)
+    if (!resolution.failure) return createReviewDraftState(caseBinding)
     return makeState(base, makeReceipt({
       ok: false,
       operation: 'read',
@@ -277,7 +330,7 @@ export function loadReviewDraftState(
 
   let raw: string | null
   try {
-    raw = resolution.storage.getItem(storageKey(sourceCommitSha))
+    raw = resolution.storage.getItem(storageKey(caseBinding))
   } catch (error) {
     const failure = stableStorageFailure(error, 'get')
     return makeState(base, makeReceipt({
@@ -320,7 +373,7 @@ export function loadReviewDraftState(
     }
   }
 
-  const storedDraft = primaryFailure ? null : normalizedDraft(parsed, sourceCommitSha)
+  const storedDraft = primaryFailure ? null : normalizedDraft(parsed, caseBinding)
   if (!storedDraft) {
     primaryFailure ??= {
       code: 'review_draft_storage_value_invalid',
@@ -329,7 +382,7 @@ export function loadReviewDraftState(
     let corruptedEntryRemoved = false
     let cleanupFailure: StableFailure | null = null
     try {
-      resolution.storage.removeItem(storageKey(sourceCommitSha))
+      resolution.storage.removeItem(storageKey(caseBinding))
       corruptedEntryRemoved = true
     } catch (error) {
       cleanupFailure = stableStorageFailure(error, 'remove')
@@ -376,14 +429,13 @@ function previousStateReceipt(
 
 export function updateReviewDraftState(
   previous: ReviewDraftState,
-  patch: Partial<ReviewDraft>,
+  patch: ReviewDraftEdit,
   options: ReviewDraftPersistenceOptions = {},
 ): ReviewDraftState {
-  if (!isValidSourceCommitSha(previous.draft.sourceCommitSha)) {
-    return makeState(previous.draft, previousStateReceipt(previous, {
-      code: 'review_draft_source_commit_invalid',
-      path: '/draft/sourceCommitSha',
-    }))
+  const { caseBinding } = previous.draft
+  const bindingFailure = caseBindingFailure(caseBinding)
+  if (bindingFailure) {
+    return makeState(previous.draft, previousStateReceipt(previous, bindingFailure))
   }
   let serialized: string
   let nextDraft: ReviewDraft
@@ -392,10 +444,11 @@ export function updateReviewDraftState(
     const candidate = {
       ...previous.draft,
       ...patch,
-      sourceCommitSha: previous.draft.sourceCommitSha,
+      sourceCommitSha: caseBinding.sourceCommitSha,
+      caseBinding,
       updatedAt: timestamp,
     }
-    const validated = normalizedDraft(candidate, previous.draft.sourceCommitSha)
+    const validated = normalizedDraft(candidate, caseBinding)
     if (!validated) {
       return makeState(previous.draft, previousStateReceipt(previous, {
         code: 'review_draft_value_invalid',
@@ -435,7 +488,7 @@ export function updateReviewDraftState(
     }))
   }
 
-  const key = storageKey(nextDraft.sourceCommitSha)
+  const key = storageKey(caseBinding)
   try {
     resolution.storage.setItem(key, serialized)
   } catch (error) {
