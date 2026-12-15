@@ -148,8 +148,9 @@ function GeneralWorkbenchPage({
       : [],
   })
   const [selectedNativeFrameMemberId, setSelectedNativeFrameMemberId] = useState<string | null>(null)
-  const [submittedNativeFrameJobUrl, setSubmittedNativeFrameJobUrl] = useState<string>()
-  const effectiveNativeFrameJobUrl = submittedNativeFrameJobUrl ?? nativeFrameJobUrl
+  const [submittedNativeFrameJob, setSubmittedNativeFrameJob] = useState<{ viewUrl: string; jobId: string }>()
+  const effectiveNativeFrameJobUrl = submittedNativeFrameJob?.viewUrl ?? nativeFrameJobUrl
+  const expectedNativeFrameJobId = submittedNativeFrameJob?.jobId
   const [nativeFrameComparisonLoad, setNativeFrameComparisonLoad] = useState<NativeFrameComparisonLoadResult>({
     status: nativeFrameReferenceUrl || nativeFrameComparisonUrl ? 'loading' : 'unconfigured',
     referenceIr: null,
@@ -301,14 +302,15 @@ function GeneralWorkbenchPage({
       })
     }
     const request = effectiveNativeFrameJobUrl
-      ? loadNativeFrameJob(effectiveNativeFrameJobUrl, controller.signal)
+      ? loadNativeFrameJob(effectiveNativeFrameJobUrl, controller.signal, expectedNativeFrameJobId)
       : nativeFrameBundleUrl
         ? loadNativeFrameBundle(nativeFrameBundleUrl, controller.signal)
         : loadNativeFrameArtifacts(nativeFrameResultUrl, nativeFrameReportUrl, controller.signal)
-    request
-      .then(setNativeFrameLoad)
+    request.then(loaded => {
+      if (!controller.signal.aborted) setNativeFrameLoad(loaded)
+    })
     return () => controller.abort()
-  }, [effectiveNativeFrameJobUrl, nativeFrameBundleUrl, nativeFrameResultUrl, nativeFrameReportUrl])
+  }, [effectiveNativeFrameJobUrl, expectedNativeFrameJobId, nativeFrameBundleUrl, nativeFrameResultUrl, nativeFrameReportUrl])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -405,7 +407,7 @@ function GeneralWorkbenchPage({
         {rcJobCollectionUrl ? <RcJobWorkflowPanel rcReviewResultMaxBytes={rcReviewResultMaxBytes} collectionUrl={rcJobCollectionUrl} initialJobStatusUrl={jobStatusUrl} initialJobId={rcJobId} initialReportId={rcReportId} authorize={jobAuthorization} /> : null}
         <NativeFrameRunPanel
           submissionUrl={nativeFrameSubmissionUrl}
-          onJobAvailable={setSubmittedNativeFrameJobUrl}
+          onJobAvailable={(viewUrl, jobId) => setSubmittedNativeFrameJob({ viewUrl, jobId })}
         />
         {!rcJobCollectionUrl ? <JobServicePanel
           loadStatus={jobLoad.status}

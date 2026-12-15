@@ -389,7 +389,12 @@ test.describe('Workbench v2 — provider, evidence, benchmarks', () => {
     await expect(recovery.locator('[data-native-frame-element-recovery-claim-boundary]')).toContainText(/not a stress contour/i)
   })
 
-  async function verifyNativeSubmission(page: Page, publicationWindow = false): Promise<void> {
+  async function verifyNativeSubmission(
+    page: Page,
+    mode: 'success' | 'publication-window' | 'wrong-readback' = 'success',
+  ): Promise<void> {
+    const publicationWindow = mode !== 'success'
+    const wrongReadback = mode === 'wrong-readback'
     const result = nativeFrameResultFixture()
     const model = await nativeFrameModelFixture()
     model.model_id = 'browser-upload'
@@ -468,6 +473,7 @@ test.describe('Workbench v2 — provider, evidence, benchmarks', () => {
     const pollingObserved = new Promise<void>((resolve) => { releaseRun = resolve })
     let polls = 0
     let runRequests = 0
+    let manifestRequests = 0
     await page.route('**/api/v1/frame3d/jobs/*/run', async (route) => {
       runRequests += 1
       if (publicationWindow) await pollingObserved
@@ -483,12 +489,19 @@ test.describe('Workbench v2 — provider, evidence, benchmarks', () => {
         }) })
         releaseRun?.()
       } else {
-        await route.fulfill({ contentType: 'application/json', body: JSON.stringify(jobView('succeeded')) })
+        const view = jobView('succeeded')
+        if (wrongReadback && polls === 3) {
+          // The first two GETs reconcile the run; only the Workbench's later
+          // artifact read receives another well-formed job with a valid bundle.
+          view.job_id = `job_${submittedJobId[4] === '0' ? '1' : '0'}${submittedJobId.slice(5)}`
+        }
+        await route.fulfill({ contentType: 'application/json', body: JSON.stringify(view) })
       }
     })
-    await page.route('**/api/v1/frame3d/jobs/*/bundle/manifest.json', (route) => route.fulfill({
-      contentType: 'application/json', body: manifestBody,
-    }))
+    await page.route('**/api/v1/frame3d/jobs/*/bundle/manifest.json', (route) => {
+      manifestRequests += 1
+      return route.fulfill({ contentType: 'application/json', body: manifestBody })
+    })
     await page.route('**/api/v1/frame3d/jobs/*/bundle/model-ir.json', (route) => route.fulfill({
       contentType: 'application/json', body: modelBytes,
     }))
@@ -521,6 +534,15 @@ test.describe('Workbench v2 — provider, evidence, benchmarks', () => {
       load_source: { kind: 'pattern', id: 'LC1' },
       claim_boundary: 'browser_submission_to_bounded_loopback_native_job_not_result_design_or_release_authority',
     })
+    if (wrongReadback) {
+      const panel = page.locator('[data-native-frame-artifacts]')
+      await expect(panel).toHaveAttribute('data-native-frame-artifacts', 'invalid')
+      await expect(panel).toContainText('native_job_view_identity_mismatch')
+      await expect(panel.locator('[data-native-frame-result-ir]')).toHaveCount(0)
+      expect(polls).toBe(3)
+      expect(manifestRequests).toBe(0)
+      return
+    }
     const panel = page.locator('[data-native-frame-artifacts="ready"]')
     await expect(panel).toHaveAttribute('data-native-frame-integrity', 'bundle_verified')
     await expect(panel.locator('[data-native-frame-result-ir="verified"]')).toBeVisible()
@@ -533,7 +555,11 @@ test.describe('Workbench v2 — provider, evidence, benchmarks', () => {
   })
 
   test('submits and runs ModelIR through strict bundle replay after a publication-window poll error', async ({ page }) => {
-    await verifyNativeSubmission(page, true)
+    await verifyNativeSubmission(page, 'publication-window')
+  })
+
+  test('blocks publication when native Workbench readback returns a different job', async ({ page }) => {
+    await verifyNativeSubmission(page, 'wrong-readback')
   })
 
   test('with no published bundle, evidence reader shows only unavailable — readiness is not inferred', async ({ page }) => {
