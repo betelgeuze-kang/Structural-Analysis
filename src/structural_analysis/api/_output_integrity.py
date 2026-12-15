@@ -36,6 +36,10 @@ class OutputTargetTypeError(OutputPathValidationError):
     """Raised when an output target or parent has an unsafe file type."""
 
 
+class OutputSerializationError(ValueError):
+    """Raised before publication when a payload cannot be written as strict JSON."""
+
+
 class OutputRollbackError(OSError):
     """Raised when an output write fails and best-effort rollback is incomplete."""
 
@@ -398,7 +402,10 @@ def _validate_nearest_existing_parent(parent: Path, label: str) -> None:
 
 
 def _serialize_json(payload: Mapping[str, object]) -> str:
-    return json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    try:
+        return json.dumps(payload, allow_nan=False, indent=2, sort_keys=True) + "\n"
+    except ValueError as exc:
+        raise OutputSerializationError(f"Output must be valid JSON: {exc}") from exc
 
 
 def _snapshot_target(target: Path) -> _OriginalTarget | None:

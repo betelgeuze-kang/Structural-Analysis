@@ -7,7 +7,20 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 import pytest
 
-from structural_analysis import AnalysisResult, ValidationReport, validate
+from structural_analysis import (
+    AnalysisConfig,
+    AnalysisResult,
+    ValidationReport,
+    analyze,
+    load_model,
+    validate,
+)
+from structural_analysis.api import cli
+from structural_analysis.api._output_integrity import (
+    write_json_pair,
+    write_json_pair_and_bytes,
+    write_json_pair_and_clear_artifact,
+)
 from structural_analysis.api.cli import main
 
 
@@ -104,6 +117,7 @@ def test_non_finite_reference_values_never_pass() -> None:
 
     assert report.status == "blocked"
     assert report.comparisons[0]["status"] == "review"
+    json.dumps(report.to_dict(), allow_nan=False)
 
 
 @pytest.mark.parametrize("reference", [None, {}])
@@ -222,22 +236,7 @@ def test_validation_schema_is_additive_and_rejects_self_approval() -> None:
 def test_cli_reports_reference_status_without_promoting_execution(
     tmp_path: Path, reference, status: str, exit_code: int
 ) -> None:
-    model = tmp_path / "model.json"
-    model.write_text(
-        json.dumps(
-            {
-                "schema_version": "structural-analysis-canonical-model.v1",
-                "units": {"length": "m", "force": "kN"},
-                "coordinate_system": {"axis_order": ["X", "Y", "Z"], "up_axis": "Z"},
-                "nodes": [{"id": "N1", "coordinates": [0.0, 0.0, 0.0]}],
-                "elements": [],
-                "materials": [],
-                "sections": [],
-                "loads": [],
-                "supports": [],
-            }
-        )
-    )
+    model = _write_model_health_input(tmp_path)
     out = tmp_path / "report.json"
     args = [
         str(model),
@@ -256,3 +255,227 @@ def test_cli_reports_reference_status_without_promoting_execution(
     assert report["execution_contract_pass"] is True
     assert report["reference_comparison_status"] == status
     assert report["independent_approval_status"] == "not_established"
+
+
+def _write_model_health_input(tmp_path: Path) -> Path:
+    model = tmp_path / "model.json"
+    model.write_text(
+        json.dumps(
+            {
+                "schema_version": "structural-analysis-canonical-model.v1",
+                "units": {"length": "m", "force": "kN"},
+                "coordinate_system": {"axis_order": ["X", "Y", "Z"], "up_axis": "Z"},
+                "nodes": [{"id": "N1", "coordinates": [0.0, 0.0, 0.0]}],
+                "elements": [],
+                "materials": [],
+                "sections": [],
+                "loads": [],
+                "supports": [],
+            }
+        )
+    )
+    return model
+
+
+@pytest.mark.parametrize(
+    "invalid_tolerance",
+    [
+        float("nan"),
+        float("inf"),
+        -float("inf"),
+        pytest.param(10**400, id="huge-int"),
+        True,
+        -1.0,
+    ],
+)
+def test_model_health_api_blocks_invalid_tolerance_with_json_safe_receipts(
+    tmp_path: Path, invalid_tolerance: float
+) -> None:
+    result = analyze(
+        load_model(_write_model_health_input(tmp_path)),
+        AnalysisConfig(tolerance=invalid_tolerance),
+    )
+    report = validate(result)
+
+    assert result.status == report.status == "blocked"
+    assert result.unsupported_features[0]["kind"] == "model_health_tolerance_invalid"
+    assert result.tolerance == report.tolerance == 0.0
+    assert report.execution_contract_pass is report.contract_pass is False
+    assert report.reference_comparison_status == "not_run"
+    json.dumps(result.to_dict(), allow_nan=False)
+    json.dumps(report.to_dict(), allow_nan=False)
+
+
+@pytest.mark.parametrize("tolerance", [0.0, 1e-6])
+def test_model_health_preserves_finite_tolerance(
+    tmp_path: Path, tolerance: float
+) -> None:
+    result = analyze(
+        load_model(_write_model_health_input(tmp_path)),
+        AnalysisConfig(tolerance=tolerance),
+    )
+    assert result.status == "ready"
+    assert result.tolerance == tolerance
+    assert validate(result).contract_pass is True
+
+
+@pytest.mark.parametrize("token", ["nan", "inf", "-inf", "1e400"])
+def test_model_health_cli_emits_a_strict_blocked_report_for_invalid_tolerance(
+    tmp_path: Path, token: str
+) -> None:
+    model = _write_model_health_input(tmp_path)
+    result, report = tmp_path / "result.json", tmp_path / "report.json"
+    args = [
+        str(model),
+        f"--tolerance={token}",
+        "--out",
+        str(result),
+        "--report-out",
+        str(report),
+    ]
+    assert main(args) == 2
+    result_object = json.loads(result.read_text(encoding="utf-8"))
+    report_object = json.loads(report.read_text(encoding="utf-8"))
+
+    assert result_object["status"] == report_object["status"] == "blocked"
+    assert report_object["contract_pass"] is False
+    assert report_object["independent_approval_status"] == "not_established"
+    assert report_object["tolerance"] == 0.0
+    json.dumps(result_object, allow_nan=False)
+    json.dumps(report_object, allow_nan=False)
+
+
+@pytest.mark.parametrize(
+    "bad_number",
+    [float("nan"), float("inf"), -float("inf"), pytest.param(10**400, id="huge-int")],
+)
+def test_nested_invalid_in_memory_reference_fails_closed_and_stays_json_safe(
+    bad_number: float,
+) -> None:
+    payload = {"series": [{"value": bad_number}]}
+    report = validate(_result(tolerance=0.0, metrics=payload), payload)
+
+    assert report.execution_contract_pass is True
+    assert report.contract_pass is False
+    assert report.reference_comparison_status == "mismatch"
+    marker = [{"value": {"numeric_error": "nonfinite_or_out_of_range"}}]
+    assert report.comparisons == [
+        {"field": "series", "expected": marker, "actual": marker, "status": "review"}
+    ]
+    json.dumps(report.to_dict(), allow_nan=False)
+
+
+def test_validate_cannot_pass_a_result_with_invalid_tolerance() -> None:
+    result = _result(tolerance=float("inf"), metrics={"x": 3})
+    report = validate(result, {"x": 3})
+    assert report.execution_contract_pass is report.contract_pass is False
+    assert report.tolerance == 0.0
+    assert "invalid_result_tolerance" in report.developer_preview_blocked_fields
+    json.dumps(report.to_dict(), allow_nan=False)
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "NaN", "Infinity", "-Infinity", "1e400", "-1e400",
+        pytest.param("9" * 401, id="huge-int"),
+    ],
+)
+def test_nested_invalid_reference_file_rejected_before_analysing_or_writing(
+    tmp_path: Path,
+    token: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    ref = tmp_path / "reference.json"
+    ref.write_text('{"series":[{"value":' + token + '}]}', encoding="utf-8")
+    result, report = tmp_path / "result.json", tmp_path / "report.json"
+    result.write_bytes(b"old result\x00")
+    report.write_bytes(b"old report\x00")
+
+    with pytest.raises(ValueError, match="finite"):
+        validate(_result(tolerance=0.0, metrics={}), ref)
+
+    def load_must_not_run(_model: str) -> None:
+        pytest.fail("A malformed reference must be rejected before model loading.")
+
+    monkeypatch.setattr(cli, "load_model", load_must_not_run)
+    with pytest.raises(SystemExit) as outcome:
+        main(
+            [
+                str(tmp_path / "model.json"),
+                "--reference",
+                str(ref),
+                "--out",
+                str(result),
+                "--report-out",
+                str(report),
+            ]
+        )
+    assert outcome.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    error = captured.err
+    assert "reference" in error.lower() and "finite" in error.lower()
+    assert "Traceback" not in error
+    assert result.read_bytes() == b"old result\x00"
+    assert report.read_bytes() == b"old report\x00"
+
+
+@pytest.mark.parametrize("writer_kind", ["pair", "bundle", "clear"])
+def test_non_finite_output_is_rejected_before_any_pair_or_artifact_mutation(
+    tmp_path: Path, writer_kind: str
+) -> None:
+    result = tmp_path / "result.json"
+    report = tmp_path / "not-created" / "report.json"
+    artifact = tmp_path / "artifact.bin"
+    result.write_bytes(b"old result")
+    artifact.write_bytes(b"old artifact")
+    arguments = (result, {"status": "ready"}, report, {"nested": [float("-inf")]})
+
+    with pytest.raises(ValueError):
+        if writer_kind == "pair":
+            write_json_pair(*arguments)
+        elif writer_kind == "bundle":
+            write_json_pair_and_bytes(*arguments, artifact, b"new artifact")
+        else:
+            write_json_pair_and_clear_artifact(*arguments, artifact)
+
+    assert result.read_bytes() == b"old result"
+    assert artifact.read_bytes() == b"old artifact"
+    assert not report.parent.exists()
+
+
+def test_cli_non_finite_result_does_not_replace_existing_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    model = _write_model_health_input(tmp_path)
+    result, report = tmp_path / "result.json", tmp_path / "report.json"
+    result.write_bytes(b"old result")
+    report.write_bytes(b"old report")
+    monkeypatch.setattr(
+        cli,
+        "analyze",
+        lambda *_: _result(tolerance=0.0, metrics={"bad": [float("nan")]}),
+    )
+    with pytest.raises(SystemExit) as outcome:
+        main([str(model), "--out", str(result), "--report-out", str(report)])
+    assert outcome.value.code == 2
+    error = capsys.readouterr().err
+    assert "JSON" in error and "Traceback" not in error
+    assert result.read_bytes() == b"old result"
+    assert report.read_bytes() == b"old report"
+
+
+
+def test_finite_nested_reference_file_preserves_numeric_and_null_values(
+    tmp_path: Path,
+) -> None:
+    ref = tmp_path / "reference.json"
+    ref.write_text('{"series":[1e-3,12,null]}', encoding="utf-8")
+    expected = [0.001, 12, None]
+    report = validate(_result(tolerance=0.0, metrics={"series": expected}), ref)
+    assert report.contract_pass is True
+    assert report.reference_comparison_status == "pass"
+    assert report.comparisons[0]["expected"] == expected
+    assert type(report.comparisons[0]["expected"][1]) is int

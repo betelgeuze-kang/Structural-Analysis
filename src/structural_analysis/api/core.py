@@ -142,11 +142,16 @@ def _engine_owned_metadata_warnings(
     return warnings
 
 
-def _normalized_positive_tolerance(value: Any) -> float | None:
+def _normalized_tolerance(value: Any, *, allow_zero: bool = False) -> float | None:
     if isinstance(value, bool) or not isinstance(value, Real):
         return None
-    normalized = float(value)
-    if not isfinite(normalized) or normalized <= 0.0:
+    try:
+        normalized = float(value)
+    except (OverflowError, TypeError, ValueError):
+        return None
+    if not isfinite(normalized) or normalized < 0.0:
+        return None
+    if normalized == 0.0 and not allow_zero:
         return None
     return normalized
 
@@ -163,15 +168,19 @@ def _configuration_receipt_value(value: Any) -> Any:
 
     if value is None or isinstance(value, (bool, str)):
         return value
-    if isinstance(value, Integral):
-        return int(value)
     if isinstance(value, Real):
-        normalized = float(value)
-        if isfinite(normalized):
-            return normalized
-        if normalized != normalized:
-            return "nan"
-        return "positive_infinity" if normalized > 0.0 else "negative_infinity"
+        try:
+            normalized = float(value)
+        except OverflowError:
+            return "numeric_overflow"
+        except (TypeError, ValueError):
+            pass
+        else:
+            if isfinite(normalized):
+                return int(value) if isinstance(value, Integral) else normalized
+            if normalized != normalized:
+                return "nan"
+            return "positive_infinity" if normalized > 0.0 else "negative_infinity"
     value_type = type(value)
     return f"<{value_type.__module__}.{value_type.__qualname__}>"
 
@@ -180,10 +189,21 @@ def _public_configuration_preflight(
     config: AnalysisConfig,
 ) -> tuple[list[dict[str, Any]], float | None, int | None]:
     unsupported: list[dict[str, Any]] = []
-    tolerance = _normalized_positive_tolerance(config.tolerance)
+    tolerance = _normalized_tolerance(
+        config.tolerance, allow_zero=config.analysis_type == "model_health"
+    )
     max_iterations = _normalized_nonnegative_iteration_count(
         config.max_iterations
     )
+
+    if config.analysis_type == "model_health" and tolerance is None:
+        unsupported.append(
+            {
+                "kind": "model_health_tolerance_invalid",
+                "tolerance": _configuration_receipt_value(config.tolerance),
+                "detail": "Model health requires a finite non-negative numeric tolerance.",
+            }
+        )
 
     if config.analysis_type == "linear_static" and tolerance is None:
         unsupported.append(
@@ -471,6 +491,7 @@ def analyze(
         blocked_tolerance = analysis_config.tolerance
         if analysis_config.analysis_type in {
             "linear_static",
+            "model_health",
             "nonlinear_static_material_mesh",
         }:
             blocked_tolerance = (
