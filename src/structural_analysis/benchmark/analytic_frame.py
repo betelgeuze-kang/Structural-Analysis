@@ -54,6 +54,7 @@ ANALYTIC_FRAME_CLAIM_BOUNDARY = (
     "shear deformation, nonlinear response, published or experimental truth, "
     "customer validation, ResultIR authority, or release readiness."
 )
+_LINEAR_STATIC_LOADS_PATH = Path("src/structural_analysis/model/linear_static_loads.py")
 _SOURCE_PATHS = (
     Path("src/structural_analysis/benchmark/analytic_frame.py"),
     Path("src/structural_analysis/api/core.py"),
@@ -63,6 +64,7 @@ _SOURCE_PATHS = (
     Path("src/structural_analysis/io/neutral/loader.py"),
     Path("src/structural_analysis/materials/elastic.py"),
     Path("src/structural_analysis/model/entities.py"),
+    _LINEAR_STATIC_LOADS_PATH,
     Path("src/structural_analysis/model/schema.py"),
     Path("src/structural_analysis/results/schema.py"),
     Path("src/structural_analysis/results/viewer.py"),
@@ -103,7 +105,9 @@ def _source_checksums(repo_root: Path) -> dict[str, str]:
     checksums: dict[str, str] = {}
     for path in _SOURCE_PATHS:
         resolved = repo_root / path
-        if not resolved.is_file():
+        if not resolved.is_file() or (
+            path == _LINEAR_STATIC_LOADS_PATH and resolved.is_symlink()
+        ):
             raise AnalyticFrameVerificationError(
                 f"analytic_frame_source_missing:{path.as_posix()}"
             )
@@ -595,8 +599,8 @@ def build_analytic_frame_verification_artifact(
 ) -> dict[str, Any]:
     """Execute all three cases and return their deterministic source-bound receipt."""
 
-    cases = [_cantilever_case(), _simply_supported_case(), _portal_case()]
     checksums = _source_checksums(repo_root)
+    cases = [_cantilever_case(), _simply_supported_case(), _portal_case()]
     contract_pass = bool(
         tuple(row["category"] for row in cases) == ANALYTIC_FRAME_CATEGORIES
         and all(row["contract_pass"] for row in cases)

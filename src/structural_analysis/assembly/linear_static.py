@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 from typing import Any
 
 import numpy as np
@@ -21,11 +22,11 @@ from structural_analysis.elements.frame3d import (
     frame3d_local_end_forces,
     frame3d_properties_from_canonical,
 )
+from structural_analysis.model.linear_static_loads import linear_static_load_components
 from structural_analysis.model.schema import CanonicalModel
 
 DOF_LABELS = FRAME_DOF_LABELS
 DOF_PER_NODE = len(DOF_LABELS)
-LOAD_COMPONENT_LABELS = ("FX", "FY", "FZ", "MX", "MY", "MZ")
 STIFFNESS_STORAGE = "dense_numpy"
 SPARSE_STIFFNESS_STORAGE = "scipy_sparse_csr"
 SUPPORTED_ELEMENT_TYPES = {"truss", "axial", "frame", "beam", "column"}
@@ -465,36 +466,25 @@ def _load_vector(
                 {"kind": "linear_static_load_node_missing", "node": node_id}
             )
             continue
-        components = _six_components(load, unsupported)
-        base = DOF_PER_NODE * node_index[node_id]
-        for offset, value in enumerate(components):
-            vector[base + offset] += value
+        try:
+            components = linear_static_load_components(load)
+            base = DOF_PER_NODE * node_index[node_id]
+            totals = [
+                float(vector[base + offset]) + value
+                for offset, value in enumerate(components)
+            ]
+            if not all(isfinite(total) for total in totals):
+                raise ValueError("summed load components must be finite.")
+            vector[base : base + DOF_PER_NODE] = totals
+        except ValueError as exc:
+            unsupported.append(
+                {
+                    "kind": "linear_static_load_components_invalid",
+                    "node": node_id,
+                    "detail": str(exc),
+                }
+            )
     return vector
-
-
-def _six_components(
-    load: dict[str, Any],
-    unsupported: list[dict[str, Any]],
-) -> tuple[float, float, float, float, float, float]:
-    raw = load.get("components")
-    try:
-        if isinstance(raw, list) and len(raw) in {3, 6}:
-            values = [float(value) for value in raw]
-            if len(values) == 3:
-                values.extend([0.0, 0.0, 0.0])
-            return tuple(values)  # type: ignore[return-value]
-        if isinstance(raw, dict):
-            return tuple(
-                float(raw.get(label, raw.get(label.lower(), 0.0)))
-                for label in LOAD_COMPONENT_LABELS
-            )  # type: ignore[return-value]
-        return tuple(
-            float(load.get(label, load.get(label.lower(), 0.0)))
-            for label in LOAD_COMPONENT_LABELS
-        )  # type: ignore[return-value]
-    except (TypeError, ValueError):
-        unsupported.append({"kind": "linear_static_load_components_invalid"})
-        return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
 
 def _constrained_dofs(

@@ -91,6 +91,7 @@ CLAIM_BOUNDARY = (
     "buckling comparison, Verification Level 2, commercial equivalence, or release "
     "readiness."
 )
+LINEAR_STATIC_LOADS_PATH = Path("src/structural_analysis/model/linear_static_loads.py")
 SOURCE_PATHS = (
     Path("src/structural_analysis/__init__.py"),
     Path("src/structural_analysis/api/core.py"),
@@ -102,6 +103,7 @@ SOURCE_PATHS = (
     Path("src/structural_analysis/assembly/buckling.py"),
     Path("src/structural_analysis/assembly/linear_static.py"),
     Path("src/structural_analysis/elements/frame3d.py"),
+    LINEAR_STATIC_LOADS_PATH,
     Path("src/structural_analysis/solvers/_generalized_eigen.py"),
     Path("src/structural_analysis/solvers/buckling/solver.py"),
     SCHEMA_PATH,
@@ -151,6 +153,11 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def _source_checksums(repo_root: Path) -> dict[str, str]:
+    source = repo_root / LINEAR_STATIC_LOADS_PATH
+    if source.is_symlink() or not source.is_file():
+        raise WholeModelBucklingArtifactError(
+            f"source_missing:{LINEAR_STATIC_LOADS_PATH.as_posix()}"
+        )
     checksums = input_checksums(SOURCE_PATHS, repo_root=repo_root)
     missing = [path for path, checksum in checksums.items() if checksum == "missing"]
     if missing:

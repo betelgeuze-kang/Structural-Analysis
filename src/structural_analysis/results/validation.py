@@ -15,7 +15,11 @@ def validate(
     result: AnalysisResult,
     reference: dict[str, Any] | str | Path | None = None,
 ) -> ValidationReport:
-    """Validate a result without requiring bitwise-identical floating-point output."""
+    """Check execution and compare only metrics requested by the caller.
+
+    contract_pass retains the CLI rule: execution passed and no comparison
+    failed. Neither a contract pass nor a matching reference grants approval.
+    """
 
     reference_payload = _load_reference(reference)
     passed_fields = [
@@ -43,23 +47,26 @@ def validate(
 
     if reference_payload:
         for field_name, expected in reference_payload.items():
-            actual = result.metrics.get(field_name)
-            comparison_status = (
-                "pass"
-                if _values_match(
+            if field_name in result.metrics:
+                actual = result.metrics[field_name]
+                matches = _values_match(
                     actual,
                     expected,
                     relative_tolerance=comparison_tolerance,
                     absolute_tolerance=comparison_tolerance,
                 )
-                else "review"
-            )
+            else:
+                # Retain the four-key comparison row, but distinguish absent
+                # from an explicitly supplied JSON null.
+                actual = None
+                matches = False
+                warnings.append(f"Missing result metric: {field_name}")
             comparisons.append(
                 {
                     "field": field_name,
                     "expected": expected,
                     "actual": actual,
-                    "status": comparison_status,
+                    "status": "pass" if matches else "review",
                 }
             )
     elif result.analysis_type != "model_health":
@@ -68,11 +75,8 @@ def validate(
     reference_mismatches = [
         str(row["field"]) for row in comparisons if row.get("status") != "pass"
     ]
-    contract_pass = (
-        result.status == "ready"
-        and not unsupported_fields
-        and not reference_mismatches
-    )
+    execution_contract_pass = result.status == "ready" and not unsupported_fields
+    contract_pass = execution_contract_pass and not reference_mismatches
     report_status = "pass" if contract_pass else "blocked"
     blocked_fields = unsupported_fields.copy()
     blocked_fields.extend(
@@ -84,6 +88,12 @@ def validate(
     return ValidationReport(
         status=report_status,
         contract_pass=contract_pass,
+        execution_contract_pass=execution_contract_pass,
+        reference_comparison_status=(
+            ("mismatch" if reference_mismatches else "pass")
+            if comparisons
+            else "not_run"
+        ),
         engine_version=result.engine_version,
         input_checksum=result.input_checksum,
         tolerance=result.tolerance,

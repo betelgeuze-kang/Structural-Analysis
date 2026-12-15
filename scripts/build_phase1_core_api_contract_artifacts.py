@@ -48,6 +48,35 @@ DEFAULT_FRAME_CLI_REPORT_OUT = PRODUCTIZATION / "phase1_core_api_frame_cli_repor
 DEFAULT_SUMMARY_OUT = PRODUCTIZATION / "phase1_core_api_contract_summary.json"
 SCHEMA_VERSION = "phase1-core-api-contract-artifacts.v3"
 AUTHORITATIVE_CPU_SOLVER_ID = "authoritative_cpu_linear_fea_3d_v1"
+LINEAR_STATIC_LOADS_PATH = Path("src/structural_analysis/model/linear_static_loads.py")
+SOURCE_PATHS = (
+    Path("src/structural_analysis/analyses/linear_static.py"),
+    Path("src/structural_analysis/api/core.py"),
+    Path("src/structural_analysis/api/cli.py"),
+    Path("src/structural_analysis/assembly/nonlinear_static.py"),
+    Path("src/structural_analysis/assembly/linear_static.py"),
+    Path("src/structural_analysis/elements/axial.py"),
+    Path("src/structural_analysis/elements/frame3d.py"),
+    Path("src/structural_analysis/materials/elastic.py"),
+    LINEAR_STATIC_LOADS_PATH,
+    Path("src/structural_analysis/results/schema.py"),
+    Path("src/structural_analysis/results/validation.py"),
+    Path("src/structural_analysis/results/viewer.py"),
+    Path("src/structural_analysis/schemas/result.schema.json"),
+    Path("src/structural_analysis/schemas/validation_report.schema.json"),
+    Path("src/structural_analysis/solvers/linear/static.py"),
+    Path("src/structural_analysis/solvers/nonlinear/newton.py"),
+)
+
+
+def _source_checksums(repo_root: Path) -> dict[str, str]:
+    source = repo_root / LINEAR_STATIC_LOADS_PATH
+    if source.is_symlink() or not source.is_file():
+        raise ValueError(f"source_missing:{LINEAR_STATIC_LOADS_PATH.as_posix()}")
+    checksums = input_checksums(SOURCE_PATHS, repo_root=repo_root)
+    if not checksums.get(str(LINEAR_STATIC_LOADS_PATH), "").startswith("sha256:"):
+        raise ValueError(f"source_checksum_invalid:{LINEAR_STATIC_LOADS_PATH.as_posix()}")
+    return checksums
 
 
 def sample_model_payload() -> dict[str, Any]:
@@ -407,6 +436,7 @@ def build_contract_artifacts(
     write_cli_outputs: bool = False,
 ) -> dict[str, dict[str, Any]]:
     repo_root = repo_root.resolve()
+    source_checksums = _source_checksums(repo_root)
 
     with _model_path_for_generation(
         repo_root=repo_root,
@@ -610,26 +640,7 @@ def build_contract_artifacts(
         },
         "engine_version": ANALYSIS_ENGINE_VERSION,
         "reused_evidence": False,
-        "input_checksums": input_checksums(
-            [
-                Path("src/structural_analysis/analyses/linear_static.py"),
-                Path("src/structural_analysis/api/core.py"),
-                Path("src/structural_analysis/api/cli.py"),
-                Path("src/structural_analysis/assembly/nonlinear_static.py"),
-                Path("src/structural_analysis/assembly/linear_static.py"),
-                Path("src/structural_analysis/elements/axial.py"),
-                Path("src/structural_analysis/elements/frame3d.py"),
-                Path("src/structural_analysis/materials/elastic.py"),
-                Path("src/structural_analysis/results/schema.py"),
-                Path("src/structural_analysis/results/validation.py"),
-                Path("src/structural_analysis/results/viewer.py"),
-                Path("src/structural_analysis/schemas/result.schema.json"),
-                Path("src/structural_analysis/schemas/validation_report.schema.json"),
-                Path("src/structural_analysis/solvers/linear/static.py"),
-                Path("src/structural_analysis/solvers/nonlinear/newton.py"),
-            ],
-            repo_root=repo_root,
-        ),
+        "input_checksums": source_checksums,
         "contract_pass": contract_pass,
         "status": "ready" if contract_pass else "blocked",
         "claim_boundary_version": CLAIM_BOUNDARY_VERSION,

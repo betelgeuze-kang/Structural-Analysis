@@ -15,6 +15,18 @@
   "properties": {
     "status": {"enum": ["pass", "blocked"]},
     "contract_pass": {"type": "boolean"},
+    "execution_contract_pass": {
+      "type": "boolean",
+      "description": "Result ready with no unsupported features, before reference comparison."
+    },
+    "reference_comparison_status": {
+      "enum": ["not_run", "pass", "mismatch"],
+      "description": "Only caller-specified metrics are compared. An absent or empty reference means not_run."
+    },
+    "independent_approval_status": {
+      "const": "not_established",
+      "description": "This report cannot establish independent approval, including when legacy fields omit this status."
+    },
     "engine_version": {"type": "string"},
     "input_checksum": {"type": "string"},
     "canonical_model_checksum": {
