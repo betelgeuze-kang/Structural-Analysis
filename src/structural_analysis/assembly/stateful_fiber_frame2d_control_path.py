@@ -543,6 +543,9 @@ class StatefulFiberFrame2DControlPathResult:
             validate_stateful_fiber_frame2d_checkpoint(self._problem, checkpoint)
             if checkpoint.canonical_bytes() != raw:
                 raise ValueError("control path checkpoint changed after execution")
+        # One local snapshot of each step feeds both independent bindings.
+        # Every call still rechecks the live step; nothing is cached on the result.
+        step_bytes: list[bytes] = []
         for steps, key, work_key in (
             (self.replayed_steps, "replay_attempts", "prefix_replay_work"),
             (self.steps, "attempts", "suffix_work"),
@@ -555,12 +558,12 @@ class StatefulFiberFrame2DControlPathResult:
             for step, receipt in zip(steps, receipts, strict=True):
                 if type(step) is not StatefulFiberFrame2DDisplacementControlStepResult:
                     raise ValueError("control path step type changed")
-                if _json(step.to_dict()) != _json(receipt):
+                canonical_step = _json(step.to_dict())
+                if canonical_step != _json(receipt):
                     raise ValueError("control path step changed in replay/suffix group")
-        for step, raw in zip(
-            (*self.replayed_steps, *self.steps), self._step_snapshots, strict=True
-        ):
-            if _json(step.to_dict()) != raw:
+                step_bytes.append(canonical_step)
+        for canonical_step, raw in zip(step_bytes, self._step_snapshots, strict=True):
+            if canonical_step != raw:
                 raise ValueError("control path step changed after execution")
         return payload
 
