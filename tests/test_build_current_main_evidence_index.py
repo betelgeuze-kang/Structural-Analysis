@@ -1285,7 +1285,7 @@ def test_pair_verifier_output_rejects_run_attempt_alias(
 
 
 def _hosted_job(
-    name: str, *, run_id: int, source: str, job_id: int
+    name: str, *, run_id: int, source: str, job_id: int, runner_label: str = "ubuntu-latest"
 ) -> dict[str, object]:
     runner_id = job_id + 1000
     return {
@@ -1296,12 +1296,27 @@ def _hosted_job(
         "head_sha": source,
         "status": "completed",
         "conclusion": "success",
-        "labels": ["ubuntu-latest"],
+        "labels": [runner_label],
         "runner_id": runner_id,
         "runner_name": f"GitHub Actions {runner_id}",
         "runner_group_id": 0,
         "runner_group_name": "GitHub Actions",
     }
+
+
+def _product_state_jobs(*, run_id: int, source: str) -> list[dict[str, object]]:
+    return [
+        _hosted_job(name, run_id=run_id, source=source, job_id=index, runner_label=label)
+        for index, (name, label) in enumerate(
+            (
+                ("build-current-state", "ubuntu-24.04"),
+                ("attest-current-state", "ubuntu-latest"),
+                ("verify-current-state", "ubuntu-24.04"),
+                ("replay-final-attestations", "ubuntu-latest"),
+            ),
+            start=1,
+        )
+    ]
 
 
 def _product_state_fixture() -> tuple[
@@ -1322,19 +1337,7 @@ def _product_state_fixture() -> tuple[
         "event": "workflow_run",
         "head_repository": {"full_name": "owner/repository"},
     }
-    jobs = [
-        _hosted_job(name, run_id=run_id, source=source, job_id=index)
-        for index, name in enumerate(
-            (
-                "build-current-state",
-                "attest-current-state",
-                "verify-current-state",
-                "replay-final-attestations",
-            ),
-            start=1,
-        )
-    ]
-    return source, run_id, run, jobs
+    return source, run_id, run, _product_state_jobs(run_id=run_id, source=source)
 
 
 def test_product_state_accepts_exact_four_stage_hosted_shape() -> None:
@@ -1482,7 +1485,8 @@ def test_product_state_accepts_validated_failed_first_attempt_sibling(
 
 
 def test_product_state_accepts_observed_fafd_failure_success_list() -> None:
-    # Identity fields normalized from the authenticated 2026-10-13 run list.
+    # Run identities are normalized from the 2026-10-13 list; job rows below
+    # are synthetic envelopes using the current producer's runner contract.
     source = "fafd6a852c83670fb0377e20fd1432ee51998c78"
     run_id = 38354652295
     _, _, shape, _ = _product_state_fixture()
@@ -1491,13 +1495,7 @@ def test_product_state_accepts_observed_fafd_failure_success_list() -> None:
         "head_repository": {"full_name": "betelgeuze-kang/Structural-Analysis"},
     }
     failed = {**run, "id": 38339482507, "run_number": 100, "conclusion": "failure"}
-    jobs = [
-        _hosted_job(name, run_id=run_id, source=source, job_id=index)
-        for index, name in enumerate(
-            ("build-current-state", "attest-current-state", "verify-current-state",
-             "replay-final-attestations"), start=1,
-        )
-    ]
+    jobs = _product_state_jobs(run_id=run_id, source=source)
     api = _ProductStateInventoryApi(
         [run, failed], {run_id: run, 38339482507: failed}, jobs,
     )
@@ -2136,9 +2134,7 @@ def test_explicit_producer_handles_observed_repeated_main_run_ids(producer, reve
         rows[-1]["conclusion"] = "failure"
     if reverse:
         rows.reverse()
-    jobs = [_hosted_job(name, run_id=selected, source=source, job_id=index)
-            for index, name in enumerate(("build-current-state", "attest-current-state",
-                                         "verify-current-state", "replay-final-attestations"), 1)]
+    jobs = _product_state_jobs(run_id=selected, source=source)
     api = _ProductStateInventoryApi(rows, {row["id"]: row for row in rows}, jobs)
     api.repository = "betelgeuze-kang/Structural-Analysis"
     assert selector(api, source, selected)["id"] == selected

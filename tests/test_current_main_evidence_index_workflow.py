@@ -1213,6 +1213,125 @@ def test_consumer_requires_all_four_product_state_stages() -> None:
     assert "product_state_four_stage_success_required" in product_state
 
 
+def _run_privileged_product_state_job_gate(api, target) -> None:
+    # Execute the exact privileged workflow block, with REST responses mocked.
+    # The real job runner and artifact/attestation steps are not invoked.
+    tree = _inline_tree()
+    selected = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name in {
+            "fail", "require", "positive", "aware_datetime", "workflow_jobs", "github_hosted_job",
+        }
+    ]
+    start = next(i for i, node in enumerate(tree.body) if "product_jobs" in _assignment_names(node))
+    stop = next(i for i, node in enumerate(tree.body) if "product_inventory" in _assignment_names(node))
+    namespace = {
+        "MAX_SAFE": 9_007_199_254_740_991,
+        "api": api,
+        "datetime": datetime,
+        "source": target["head_sha"],
+        "product_state_run_id": target["id"],
+        "product_state": {**target, "updated_at": "2026-12-15T00:00:00Z"},
+    }
+    exec(
+        compile(
+            ast.Module(body=selected + tree.body[start:stop], type_ignores=[]),
+            "<privileged-product-state-job-gate>",
+            "exec",
+        ),
+        namespace,
+    )
+
+
+@pytest.mark.parametrize("boundary", ["collector", "privileged"])
+@pytest.mark.parametrize(
+    ("changed_job", "mutation"),
+    [
+        pytest.param(None, {}, id="producer-labels"),
+        pytest.param("build-current-state", {"labels": ["ubuntu-latest"]}, id="wrong-build-image"),
+        pytest.param("verify-current-state", {"labels": ["ubuntu-latest"]}, id="wrong-verify-image"),
+        pytest.param("attest-current-state", {"labels": ["ubuntu-24.04"]}, id="wrong-attest-image"),
+        pytest.param("replay-final-attestations", {"labels": ["ubuntu-24.04"]}, id="wrong-replay-image"),
+        pytest.param(
+            "build-current-state",
+            {"labels": ["ubuntu-24.04", "ubuntu-latest"]},
+            id="multiple-labels",
+        ),
+        pytest.param(
+            "build-current-state",
+            {"labels": ["self-hosted"]},
+            id="self-hosted-label",
+        ),
+        pytest.param(
+            "verify-current-state",
+            {"runner_group_name": "Self-hosted"},
+            id="self-hosted-with-expected-label",
+        ),
+    ],
+)
+def test_product_state_runner_contract_uses_exact_producer_job_labels(
+    boundary, changed_job, mutation,
+) -> None:
+    from scripts import build_current_main_evidence_index as builder
+
+    producer = ROOT / ".github/workflows/product-state-current.yml"
+    declared_jobs = yaml.safe_load(producer.read_text())["jobs"]
+    target, _ = _product_state_inventory_rows()
+    run_id = target["id"]
+    records = []
+    for job_id, (stage, config) in enumerate(declared_jobs.items(), start=100):
+        runner_id = job_id + 100
+        row = {
+            "id": job_id,
+            "name": stage,
+            "run_id": run_id,
+            "run_attempt": 1,
+            "head_sha": target["head_sha"],
+            "status": "completed",
+            "conclusion": "success",
+            "labels": [config["runs-on"]],
+            "runner_group_id": 0,
+            "runner_group_name": "GitHub Actions",
+            "runner_id": runner_id,
+            "runner_name": f"GitHub Actions {runner_id}",
+        }
+        if stage == changed_job:
+            row.update(mutation)
+        records.append(row)
+
+    class FakeApi:
+        repository = "owner/repository"
+
+        def json(self, endpoint, label):
+            if endpoint == (
+                "actions/workflows/product-state-current.yml/runs?branch=main"
+                f"&head_sha={target['head_sha']}&per_page=100"
+            ):
+                return {"workflow_runs": [target], "total_count": 1}
+            if endpoint == f"actions/runs/{run_id}/attempts/1":
+                return target
+            if endpoint == f"actions/runs/{run_id}/attempts/1/jobs?per_page=100":
+                return {"jobs": records, "total_count": len(records)}
+            pytest.fail(f"Unexpected REST read: {endpoint} ({label})")
+
+    api = FakeApi()
+
+    def validate():
+        if boundary == "collector":
+            assert builder._product_state_run(api, target["head_sha"], run_id) == target
+        else:
+            _run_privileged_product_state_job_gate(api.json, target)
+
+    if changed_job is None:
+        validate()
+    else:
+        error = builder.EvidenceIndexError if boundary == "collector" else SystemExit
+        with pytest.raises(error, match=f"^github_hosted_job_identity_invalid:product_state:{changed_job}$"):
+            validate()
+
+
 def test_evidence_index_is_an_explicit_github_hosted_lane() -> None:
     assert (
         str(WORKFLOW.relative_to(ROOT)) in runner_policy.DEFAULT_GITHUB_HOSTED_WORKFLOWS

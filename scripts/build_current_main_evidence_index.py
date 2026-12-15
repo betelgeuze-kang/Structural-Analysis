@@ -1250,15 +1250,17 @@ def _product_state_run(
         and len(rows) <= 100,
         "product_state_job_inventory_invalid",
     )
-    required = {
-        "build-current-state",
-        "attest-current-state",
-        "verify-current-state",
-        "replay-final-attestations",
+    # Exact requested runner labels in Product State. The privileged Index
+    # repeats this fixed policy without loading source code from the candidate.
+    runner_label_by_job = {
+        "build-current-state": "ubuntu-24.04",
+        "attest-current-state": "ubuntu-latest",
+        "verify-current-state": "ubuntu-24.04",
+        "replay-final-attestations": "ubuntu-latest",
     }
     _require(
         len(rows) == 4
-        and {row.get("name") for row in rows} == required
+        and {row.get("name") for row in rows} == set(runner_label_by_job)
         and len({row.get("id") for row in rows}) == 4,
         "product_state_four_stage_success_required",
     )
@@ -1267,7 +1269,7 @@ def _product_state_run(
             row,
             run_id=product_state_run_id,
             source_sha=source_sha,
-            allowed_runner_labels={"ubuntu-latest"},
+            allowed_runner_labels={runner_label_by_job[row["name"]]},
             label=f"product_state:{row['name']}",
         )
     return run

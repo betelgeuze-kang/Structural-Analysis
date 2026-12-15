@@ -1786,19 +1786,22 @@ jobs:
               "product_state_run_list_refetch_mismatch",
           )
           product_jobs = workflow_jobs(product_state_run_id, "product_state")
-          required_product_jobs = {
-              "build-current-state", "attest-current-state",
-              "verify-current-state", "replay-final-attestations",
+          # Mirror the collector's exact Product State runner-label policy.
+          product_runner_label_by_job = {
+              "build-current-state": "ubuntu-24.04",
+              "attest-current-state": "ubuntu-latest",
+              "verify-current-state": "ubuntu-24.04",
+              "replay-final-attestations": "ubuntu-latest",
           }
           require(
               len(product_jobs) == 4
-              and {row.get("name") for row in product_jobs} == required_product_jobs
+              and {row.get("name") for row in product_jobs} == set(product_runner_label_by_job)
               and len({row.get("id") for row in product_jobs}) == 4,
               "product_state_exact_four_job_success_required",
           )
           for job in product_jobs:
               github_hosted_job(
-                  job, run=product_state_run_id, labels={"ubuntu-latest"},
+                  job, run=product_state_run_id, labels={product_runner_label_by_job[job["name"]]},
                   label="product_state:" + str(job.get("name")),
               )
           aware_datetime(product_state.get("updated_at"), "product_state_updated_at")
