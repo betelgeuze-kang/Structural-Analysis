@@ -1,0 +1,16 @@
+{
+  "id": "rc-elbow-15m",
+  "model_path": "rc-elbow-15m-model.json",
+  "model_sha256": "d20af14d93bab05865336032f650e9f60b426559ade4fdce525876f2b5330b7a",
+  "targets_m": [
+    -5e-05,
+    -0.0001,
+    -0.00015
+  ],
+  "options": {
+    "allow_reversals": false,
+    "control_global_dof": 46,
+    "maximum_reversals": 0,
+    "maximum_targets": 3
+  }
+}
