@@ -110,8 +110,14 @@ def _load_neutral_payload(
         length=str(units_payload.get("length", "")),
         force=str(units_payload.get("force", "")),
     )
+    # Do not coerce text or JSON object keys into an axis array.
+    axis_order = coordinate_payload.get("axis_order")
+    if not isinstance(axis_order, list) or not all(
+        isinstance(axis, str) for axis in axis_order
+    ):
+        raise ValueError("coordinate_system.axis_order must be a JSON array of strings.")
     coordinate_system = CoordinateSystem(
-        axis_order=tuple(coordinate_payload.get("axis_order", [])),
+        axis_order=tuple(axis_order),
         up_axis=str(coordinate_payload.get("up_axis", "")),
     )
 
