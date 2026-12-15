@@ -1061,8 +1061,6 @@ class DurableJobService:
 
         with self._transaction() as connection:
             now, now_us = self._now()
-            lease_expires_us = now_us + lease_seconds * 1_000_000
-            lease_expires_at = _format_us(lease_expires_us)
             self._recover_expired_leases(
                 connection, selected_tenants=selected_tenants, now=now, now_us=now_us
             )
@@ -1110,12 +1108,16 @@ class DurableJobService:
             lease_token = secrets.token_urlsafe(32)
             attempt = int(row["attempt"]) + 1
             resumed = checkpoint_bytes is not None
+            # Recovery and candidate validation do not spend the new lease.
+            granted_at, granted_us = self._now()
+            lease_expires_us = granted_us + lease_seconds * 1_000_000
+            lease_expires_at = _format_us(lease_expires_us)
             row = self._transition(
                 connection,
                 row,
                 event_type="claimed",
                 status="running",
-                occurred_at=now,
+                occurred_at=granted_at,
                 payload={
                     "worker_id": worker_id,
                     "attempt": attempt,
