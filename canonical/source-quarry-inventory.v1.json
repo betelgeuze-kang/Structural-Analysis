@@ -13,7 +13,7 @@
     "signature_authority": false,
     "statement": "This is an owner-approved scope disposition, not a semantic-equivalence or implementation claim."
   },
-  "inventory_digest": "sha256:b77336b0d5756293112d99c0bdae59f050a832288cb07ec79d5d2bb3b71eb954",
+  "inventory_digest": "sha256:c285a2ec11064be8b009ab2611058f9b153f24d18e435408bc1dbfa29dc4df6c",
   "pull_requests": [
     {
       "allowed_statuses": [
@@ -2323,7 +2323,7 @@
           "blob_sha": "58d5ac5d5d2258272787a3011b2a3d690e6df857",
           "change_status": "modified",
           "changes": 10,
-          "current_blob_sha": "aebf74a3fc937ca56bfcc51eba1fb93c66aa48a8",
+          "current_blob_sha": "f94e86a00663795de5628f52b0b4b5b88a3c2b0a",
           "current_relation": "different",
           "deletions": 3,
           "path": "scripts/verify-workbench-v2-e2e.mjs",
