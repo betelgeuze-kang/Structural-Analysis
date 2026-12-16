@@ -11,13 +11,24 @@ from typing import Any
 from structural_analysis.results.schema import AnalysisResult, ValidationReport
 
 
+class ReferenceInputError(ValueError):
+    """A validation reference file cannot be read as finite-number JSON."""
+
+
+_FINITE_REFERENCE_ERROR = "Reference numbers must be finite and within binary64 range."
+
+
 def validate(
     result: AnalysisResult,
     reference: dict[str, Any] | str | Path | None = None,
 ) -> ValidationReport:
-    """Validate a result without requiring bitwise-identical floating-point output."""
+    """Check execution and compare only metrics requested by the caller.
 
-    reference_payload = _load_reference(reference)
+    contract_pass retains the CLI rule: execution passed and no comparison
+    failed. Neither a contract pass nor a matching reference grants approval.
+    """
+
+    reference_payload = load_validation_reference(reference)
     passed_fields = [
         "engine_version",
         "input_checksum",
@@ -32,34 +43,37 @@ def validate(
     ]
     warnings = list(result.warnings)
     comparisons: list[dict[str, Any]] = []
-    comparison_tolerance = (
-        float(result.tolerance)
-        if isinstance(result.tolerance, Real)
-        and not isinstance(result.tolerance, bool)
-        and isfinite(float(result.tolerance))
-        and float(result.tolerance) >= 0.0
-        else 0.0
-    )
+    tolerance = _finite_float(result.tolerance)
+    if tolerance is not None and tolerance < 0.0:
+        tolerance = None
+    comparison_tolerance = 0.0 if tolerance is None else tolerance
+    if tolerance is None:
+        warnings.append("Result tolerance must be finite and non-negative.")
 
     if reference_payload:
         for field_name, expected in reference_payload.items():
-            actual = result.metrics.get(field_name)
-            comparison_status = (
-                "pass"
-                if _values_match(
+            if field_name in result.metrics:
+                actual = result.metrics[field_name]
+                matches = _values_match(
                     actual,
                     expected,
                     relative_tolerance=comparison_tolerance,
                     absolute_tolerance=comparison_tolerance,
                 )
-                else "review"
-            )
+            else:
+                # Retain the four-key comparison row, but distinguish absent
+                # from an explicitly supplied JSON null.
+                actual = None
+                matches = False
+                warnings.append(f"Missing result metric: {field_name}")
             comparisons.append(
                 {
                     "field": field_name,
-                    "expected": expected,
-                    "actual": actual,
-                    "status": comparison_status,
+                    "expected": (
+                        expected if matches else _comparison_json_value(expected)
+                    ),
+                    "actual": actual if matches else _comparison_json_value(actual),
+                    "status": "pass" if matches else "review",
                 }
             )
     elif result.analysis_type != "model_health":
@@ -68,13 +82,14 @@ def validate(
     reference_mismatches = [
         str(row["field"]) for row in comparisons if row.get("status") != "pass"
     ]
-    contract_pass = (
-        result.status == "ready"
-        and not unsupported_fields
-        and not reference_mismatches
+    execution_contract_pass = (
+        result.status == "ready" and not unsupported_fields and tolerance is not None
     )
+    contract_pass = execution_contract_pass and not reference_mismatches
     report_status = "pass" if contract_pass else "blocked"
     blocked_fields = unsupported_fields.copy()
+    if tolerance is None:
+        blocked_fields.append("invalid_result_tolerance")
     blocked_fields.extend(
         f"reference_mismatch:{field_name}" for field_name in reference_mismatches
     )
@@ -84,9 +99,15 @@ def validate(
     return ValidationReport(
         status=report_status,
         contract_pass=contract_pass,
+        execution_contract_pass=execution_contract_pass,
+        reference_comparison_status=(
+            ("mismatch" if reference_mismatches else "pass")
+            if comparisons
+            else "not_run"
+        ),
         engine_version=result.engine_version,
         input_checksum=result.input_checksum,
-        tolerance=result.tolerance,
+        tolerance=0.0 if tolerance is None else result.tolerance,
         convergence_history=result.convergence_history,
         passed_fields=passed_fields if contract_pass else [],
         unsupported_fields=unsupported_fields,
@@ -108,10 +129,10 @@ def _values_match(
 ) -> bool:
     if isinstance(actual, bool) or isinstance(expected, bool):
         return type(actual) is type(expected) and actual == expected
-    if isinstance(actual, Real) and isinstance(expected, Real):
-        actual_value = float(actual)
-        expected_value = float(expected)
-        if not isfinite(actual_value) or not isfinite(expected_value):
+    if isinstance(actual, Real) or isinstance(expected, Real):
+        actual_value = _finite_float(actual)
+        expected_value = _finite_float(expected)
+        if actual_value is None or expected_value is None:
             return False
         return isclose(
             actual_value,
@@ -146,13 +167,71 @@ def _values_match(
     return actual == expected
 
 
-def _load_reference(reference: dict[str, Any] | str | Path | None) -> dict[str, Any]:
+def _finite_float(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, Real):
+        return None
+    try:
+        numeric = float(value)
+    except (OverflowError, TypeError, ValueError):
+        return None
+    return numeric if isfinite(numeric) else None
+
+
+def _comparison_json_value(value: Any) -> Any:
+    # Preserve the four-key comparison row and distinguish malformed numbers
+    # from explicit JSON nulls and missing fields in the review diagnostics.
+    if (
+        isinstance(value, Real)
+        and not isinstance(value, bool)
+        and _finite_float(value) is None
+    ):
+        return {"numeric_error": "nonfinite_or_out_of_range"}
+    if isinstance(value, dict):
+        return {key: _comparison_json_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_comparison_json_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_comparison_json_value(item) for item in value)
+    return value
+
+
+def _parse_reference_float(token: str) -> float:
+    value = float(token)
+    if not isfinite(value):
+        raise ReferenceInputError(_FINITE_REFERENCE_ERROR)
+    return value
+
+
+def _parse_reference_int(token: str) -> int:
+    try:
+        value = int(token)
+    except ValueError as exc:
+        raise ReferenceInputError(_FINITE_REFERENCE_ERROR) from exc
+    if _finite_float(value) is None:
+        raise ReferenceInputError(_FINITE_REFERENCE_ERROR)
+    return value
+
+
+def load_validation_reference(
+    reference: dict[str, Any] | str | Path | None,
+) -> dict[str, Any]:
+    """Read reference JSON without permitting non-finite or overflowing numbers."""
     if reference is None:
         return {}
     if isinstance(reference, dict):
         return reference
-    with Path(reference).open(encoding="utf-8") as handle:
-        payload = json.load(handle)
+    try:
+        with Path(reference).open(encoding="utf-8") as handle:
+            payload = json.load(
+                handle,
+                parse_constant=_parse_reference_float,
+                parse_float=_parse_reference_float,
+                parse_int=_parse_reference_int,
+            )
+    except ReferenceInputError:
+        raise
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ReferenceInputError(f"Could not read validation reference: {exc}") from exc
     if not isinstance(payload, dict):
-        raise ValueError("Reference payload must be a JSON object.")
+        raise ReferenceInputError("Reference payload must be a JSON object.")
     return payload

@@ -1444,7 +1444,7 @@ function buildDeveloperPreviewSnapshot(resource: ResourceState): Snapshot {
   }
 }
 
-function buildCoreApiContractSnapshot(resultResource: ResourceState, reportResource: ResourceState): Snapshot {
+export function buildCoreApiContractSnapshot(resultResource: ResourceState, reportResource: ResourceState): Snapshot {
   if (
     resultResource.status !== 'ready'
     || reportResource.status !== 'ready'
@@ -1457,7 +1457,6 @@ function buildCoreApiContractSnapshot(resultResource: ResourceState, reportResou
   const report = reportResource.data
   const resultStatus = asString(result.status) || 'missing'
   const reportStatus = asString(report.status) || 'missing'
-  const contractPass = firstBoolean(report.contract_pass)
   const convergenceRows = getArray(result, 'convergence_history').filter(isRecord)
   const unsupportedRows = getArray(result, 'unsupported_features').filter(isRecord)
   const blockedFields = getArray(report, 'developer_preview_blocked_fields')
@@ -1465,9 +1464,45 @@ function buildCoreApiContractSnapshot(resultResource: ResourceState, reportResou
   const nodeCount = firstNumber(metrics.node_count)
   const elementCount = firstNumber(metrics.element_count)
   const checksum = asString(result.input_checksum)
+  const reportChecksum = asString(report.input_checksum)
+  let pairingIssue = ''
+  if (!checksum.trim() || !reportChecksum.trim()) {
+    pairingIssue = 'input checksum unavailable'
+  } else if (checksum !== reportChecksum) {
+    pairingIssue = 'input checksum mismatch'
+  } else {
+    // Old reports may lack optional metadata; compare it when both sides declare it.
+    for (const field of ['engine_version', 'canonical_model_checksum']) {
+      const left = result[field]
+      const right = report[field]
+      if ([left, right].some((value) => value != null && !asString(value).trim())) {
+        pairingIssue = `${field} invalid`
+        break
+      }
+      if (left != null && right != null && left !== right) {
+        pairingIssue = `${field} mismatch`
+        break
+      }
+    }
+  }
+  const comparison = report.reference_comparison_status
+  const referenceLabel = comparison === undefined ? 'not reported'
+    : comparison === 'not_run' ? 'not run'
+    : comparison === 'pass' || comparison === 'mismatch' ? `reported ${comparison}`
+    : 'invalid'
+  const contractReady = !pairingIssue
+    && resultStatus === 'ready'
+    && reportStatus === 'pass'
+    && report.contract_pass === true
+    && unsupportedRows.length === 0
+    && blockedFields.length === 0
+    && (report.execution_contract_pass === undefined || report.execution_contract_pass === true)
+    && (comparison === undefined || comparison === 'not_run' || comparison === 'pass')
+    && (report.independent_approval_status === undefined || report.independent_approval_status === 'not_established')
+
   return {
-    statusLabel: contractPass ? 'Core API contract ready' : 'Core API contract blocked',
-    tone: contractPass ? 'ok' : 'warn',
+    statusLabel: contractReady ? 'Core API contract ready' : 'Core API contract blocked',
+    tone: contractReady ? 'ok' : 'warn',
     metrics: [
       { label: 'Result', value: resultStatus },
       { label: 'Report', value: reportStatus },
@@ -1476,7 +1511,7 @@ function buildCoreApiContractSnapshot(resultResource: ResourceState, reportResou
       { label: 'Convergence', value: compactCount(convergenceRows.length) },
       { label: 'Unsupported', value: compactCount(unsupportedRows.length || blockedFields.length) },
     ],
-    note: `schema=${asString(result.claim_boundary_version) || 'unknown'}; checksum=${shorten(checksum, 22)}; GUI reads stable AnalysisResult and ValidationReport JSON, not generated HTML.`,
+    note: `schema=${asString(result.claim_boundary_version) || 'unknown'}; ${pairingIssue || 'input checksum match'} (result=${shorten(checksum, 22)}, report=${shorten(reportChecksum, 22)}); reference comparison=${referenceLabel}; independent approval is not established. GUI reads AnalysisResult and ValidationReport JSON, not generated HTML.`,
     sourceLabel: `${sourceLabel(resultResource.source)} + ${sourceLabel(reportResource.source)}`,
   }
 }

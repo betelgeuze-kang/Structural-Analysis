@@ -7,6 +7,7 @@ from math import isfinite
 from numbers import Real
 from typing import Any, Mapping
 
+from structural_analysis.model.linear_static_loads import linear_static_load_components
 from structural_analysis.model.schema import CanonicalModel
 from structural_analysis.results.viewer import bind_viewer_model_identity
 from structural_analysis.solvers.linear.static import (
@@ -20,7 +21,6 @@ SUPPORTED_MATRIX_BACKENDS = {
     "numpy_linalg_solve_dense",
     "scipy_sparse_spsolve_cpu",
 }
-LOAD_COMPONENT_LABELS = ("FX", "FY", "FZ", "MX", "MY", "MZ")
 FRAME_ELEMENT_TYPES = {"frame", "beam", "column"}
 CANONICAL_AXIS_ORDER = ("X", "Y", "Z")
 CANONICAL_UP_AXIS = "Z"
@@ -156,13 +156,14 @@ def _public_preflight(
         )
 
     for load_index, load in enumerate(model.loads):
-        detail = _load_component_error(load)
-        if detail is not None:
+        try:
+            linear_static_load_components(load)
+        except ValueError as exc:
             unsupported.append(
                 {
                     "kind": "linear_static_load_components_invalid",
                     "load_index": load_index,
-                    "detail": detail,
+                    "detail": str(exc),
                 }
             )
 
@@ -228,34 +229,6 @@ def _load_case_label(load: Mapping[str, Any]) -> str | None:
         return None
     label = str(raw).strip()
     return label or None
-
-
-def _load_component_error(load: Mapping[str, Any]) -> str | None:
-    raw = load.get("components")
-    if raw is None:
-        values = [
-            load.get(label, load.get(label.lower(), 0.0))
-            for label in LOAD_COMPONENT_LABELS
-        ]
-    elif isinstance(raw, Mapping):
-        values = [
-            raw.get(label, raw.get(label.lower(), 0.0))
-            for label in LOAD_COMPONENT_LABELS
-        ]
-    elif isinstance(raw, (list, tuple)) and len(raw) in {3, 6}:
-        values = list(raw)
-        if len(values) == 3:
-            values.extend([0.0, 0.0, 0.0])
-    else:
-        return "components must be a mapping or a three/six-value sequence."
-
-    try:
-        numeric = [float(value) for value in values]
-    except (TypeError, ValueError):
-        return "load components must be numeric."
-    if not all(isfinite(value) for value in numeric):
-        return "load components must be finite."
-    return None
 
 
 def _finite_vector3(value: Any) -> bool:

@@ -777,6 +777,7 @@ export async function loadNativeFrameBundle(
 export async function loadNativeFrameJob(
   jobViewUrl: string | undefined,
   signal?: AbortSignal,
+  expectedJobId?: string,
 ): Promise<NativeFrameLoadResult> {
   if (!jobViewUrl) {
     return {
@@ -788,6 +789,11 @@ export async function loadNativeFrameJob(
     const view = validateNativeFrameJobView(
       await fetchJson(jobViewUrl, JOB_VIEW_MAX_BYTES, 'native Frame3D job view', signal),
     )
+    // A submit/cancel handoff knows the exact ID. Configured, read-only URLs
+    // may be opaque aliases and retain the existing bundle verification.
+    if (expectedJobId !== undefined && view.job_id !== expectedJobId) {
+      throw new NativeFrameArtifactError('invalid', 'native_job_view_identity_mismatch')
+    }
     if (view.status === 'queued' || view.status === 'running') {
       return {
         status: 'pending',

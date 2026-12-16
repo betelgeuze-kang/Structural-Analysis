@@ -67,9 +67,25 @@ const RESULT_MAX_BYTES = 64 * 1024 * 1024
 const EVIDENCE_MAX_BYTES = 16 * 1024 * 1024
 const JSON_CONTENT_TYPE = /^application\/(?:json|[a-z0-9.+-]+\+json)\b/i
 
+function requestedJobId(url: string, sessionBound: boolean): string | undefined {
+  const path = new URL(url, typeof location === 'undefined' ? undefined : location.origin).pathname.replace(/\/+$/, '')
+  const segment = path.slice(path.lastIndexOf('/') + 1)
+  if (sessionBound) return segment // Workflow URLs always address an exact ID.
+  // Standalone URLs can be opaque aliases. Decode only the final segment so
+  // an escaped slash cannot turn part of an alias into a separate job ID.
+  let id: string
+  try { id = decodeURIComponent(segment) } catch { return undefined }
+  return /^job_[0-9a-f]{32}$/.test(id) ? id : undefined
+}
+
+function requireJobIdentity(job: WorkbenchJobView, expectedId?: string): void {
+  if (expectedId !== undefined && job.job_id !== expectedId) throw new JobArtifactError('job_view_identity_mismatch')
+}
+
 export async function loadWorkbenchJob(url: string, signal?: AbortSignal, authorize?: JobAuthorizationProvider, sessionTransport?: JobReadTransport, rcReviewResultMaxBytes?: number): Promise<JobLoadResult> {
   if (!url) return { status: 'unconfigured', job: null, errors: [] }
   try {
+    const expectedId = requestedJobId(url, sessionTransport !== undefined)
     const transport = sessionTransport?.withSignal?.(signal ?? new AbortController().signal) ?? sessionTransport ?? await createJobReadTransport(url, signal, authorize)
     const response = await transport.get()
     if (response.status === 404) return { status: 'missing', job: null, errors: ['job not found'] }
@@ -80,8 +96,7 @@ export async function loadWorkbenchJob(url: string, signal?: AbortSignal, author
       return { status: 'invalid', job: null, errors: validation.errors, artifactStatus: 'invalid' }
     }
     const job = validation.value
-    const expectedId = new URL(url, typeof location === 'undefined' ? undefined : location.origin).pathname.replace(/\/+$/, '').split('/').pop()
-    if (sessionTransport && job.job_id !== expectedId) throw new JobArtifactError('job_view_identity_mismatch')
+    requireJobIdentity(job, expectedId)
     if (job.status !== 'succeeded' || !job.result || !job.evidence) {
       return { status: 'ready', job, errors: [], artifactStatus: 'not_published' }
     }
@@ -149,7 +164,7 @@ export async function readWorkbenchJobViewResponse(response: Response, expectedJ
   const bytes = await readBoundedJobBytes(response, JOB_VIEW_MAX_BYTES, 'job view')
   const validation = validateWorkbenchJobView(parseJson(bytes, 'job view'))
   if (!validation.ok || !validation.value) throw new JobArtifactError('job_view_invalid')
-  if (expectedJobId !== undefined && validation.value.job_id !== expectedJobId) throw new JobArtifactError('job_view_identity_mismatch')
+  requireJobIdentity(validation.value, expectedJobId)
   return validation.value
 }
 

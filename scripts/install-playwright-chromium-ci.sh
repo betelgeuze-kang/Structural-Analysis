@@ -31,6 +31,21 @@ install_playwright_chromium_ci() (
       return 2
     fi
   done
+  # GNU timeout escalates to the ordinary process group. Verify a fixed
+  # system path as the runner user before any privileged or filesystem work.
+  local timeout_path="" timeout_candidate timeout_version
+  for timeout_candidate in /usr/bin/timeout /usr/bin/gnutimeout; do
+    if [[ -x "$timeout_candidate" ]] &&
+       timeout_version="$(LC_ALL=C "$timeout_candidate" --version 2>/dev/null)" &&
+       [[ "${timeout_version%%$'\n'*}" == "timeout (GNU coreutils) "* ]]; then
+      timeout_path="$timeout_candidate"
+      break
+    fi
+  done
+  if [[ -z "$timeout_path" ]]; then
+    echo "GNU timeout is required at /usr/bin/timeout or /usr/bin/gnutimeout" >&2
+    return 2
+  fi
   mkdir -p -- "$(dirname -- "$diagnostic_log")"
   : > "$diagnostic_log"
   local apt_override="" dependency_home="" dependency_tmp="" source_digest=""
@@ -90,7 +105,7 @@ install_playwright_chromium_ci() (
   # invokes sh directly, so a privileged timeout supervises its ordinary APT
   # descendants without a second sudo session. This is not a claim about
   # arbitrary processes that escape the supervised process group.
-  if sudo -n -- /usr/bin/timeout --signal=TERM --kill-after="$kill_grace" "$dependency_limit" \
+  if sudo -n -- "$timeout_path" --signal=TERM --kill-after="$kill_grace" "$dependency_limit" \
     /usr/bin/env -i "PATH=${trusted_node%/node}:/usr/bin:/bin" \
     "HOME=$dependency_home" "TMPDIR=$dependency_tmp" LANG=C.UTF-8 LC_ALL=C.UTF-8 \
     "$trusted_node" "$playwright_cli" install-deps chromium 2>&1 | tee -a "$diagnostic_log"; then
@@ -111,7 +126,7 @@ install_playwright_chromium_ci() (
     return "$status"
   fi
   log_install "phase=browser_download start=$(date -u +%FT%TZ) deadline=$browser_limit kill_grace=$kill_grace"
-  if /usr/bin/timeout --signal=TERM --kill-after="$kill_grace" "$browser_limit" \
+  if "$timeout_path" --signal=TERM --kill-after="$kill_grace" "$browser_limit" \
     /usr/bin/env -i "PATH=${trusted_node%/node}:/usr/bin:/bin" \
     "HOME=$repository_home" "TMPDIR=$repository_tmp" LANG=C.UTF-8 LC_ALL=C.UTF-8 \
     "$trusted_node" "$playwright_cli" install chromium 2>&1 | tee -a "$diagnostic_log"; then

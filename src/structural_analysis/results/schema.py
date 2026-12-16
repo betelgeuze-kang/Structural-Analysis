@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 
 RESULT_SCHEMA_VERSION = "structural-analysis-result.v2"
@@ -33,6 +33,12 @@ class AnalysisResult:
 
 @dataclass(frozen=True)
 class ValidationReport:
+    """Preview contract and caller-supplied comparisons, not independent approval.
+
+    The two optional observations are unknown on legacy serialized reports.
+    New reports from validate() always populate both, even without a reference.
+    """
+
     status: str
     contract_pass: bool
     engine_version: str
@@ -47,6 +53,24 @@ class ValidationReport:
     developer_preview: bool = True
     claim_boundary_version: str = CLAIM_BOUNDARY_VERSION
     canonical_model_checksum: str | None = None
+    execution_contract_pass: bool | None = None
+    reference_comparison_status: Literal["not_run", "pass", "mismatch"] | None = None
+    independent_approval_status: Literal["not_established"] = "not_established"
+
+    def __post_init__(self) -> None:
+        if self.independent_approval_status != "not_established":
+            raise ValueError("independent_approval_status must be not_established")
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        payload = asdict(self)
+        # Do not invent new observations or alter a legacy report on round-trip.
+        if self.execution_contract_pass is None:
+            del payload["execution_contract_pass"]
+        if self.reference_comparison_status is None:
+            del payload["reference_comparison_status"]
+        if (
+            self.execution_contract_pass is None
+            and self.reference_comparison_status is None
+        ):
+            del payload["independent_approval_status"]
+        return payload

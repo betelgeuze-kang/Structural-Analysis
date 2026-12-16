@@ -51,6 +51,31 @@ DEFAULT_TANGENT_JACOBIAN_OUT = PRODUCTIZATION / "phase2_linear_reference_tangent
 DEFAULT_SPARSE_BACKEND_OUT = PRODUCTIZATION / "phase2_linear_reference_sparse_backend.json"
 DEFAULT_SUMMARY_OUT = PRODUCTIZATION / "phase2_linear_reference_summary.json"
 SCHEMA_VERSION = "phase2-linear-reference-artifacts.v1"
+LINEAR_STATIC_LOADS_PATH = Path("src/structural_analysis/model/linear_static_loads.py")
+REQUIRED_LINEAR_SOURCES = (
+    LINEAR_STATIC_LOADS_PATH,
+    Path("src/structural_analysis/results/schema.py"),
+    Path("src/structural_analysis/results/validation.py"),
+)
+SOURCE_PATHS = (
+    Path("src/structural_analysis/assembly/linear_static.py"),
+    *REQUIRED_LINEAR_SOURCES,
+    Path("src/structural_analysis/solvers/linear/static.py"),
+    Path("src/structural_analysis/api/core.py"),
+    Path("src/structural_analysis/schemas/result.schema.json"),
+)
+
+
+def _source_checksums(repo_root: Path) -> dict[str, str]:
+    for path in REQUIRED_LINEAR_SOURCES:
+        source = repo_root / path
+        if source.is_symlink() or not source.is_file():
+            raise ValueError(f"source_missing:{path.as_posix()}")
+    checksums = input_checksums(SOURCE_PATHS, repo_root=repo_root)
+    for path in REQUIRED_LINEAR_SOURCES:
+        if not checksums.get(str(path), "").startswith("sha256:"):
+            raise ValueError(f"source_checksum_invalid:{path.as_posix()}")
+    return checksums
 
 
 def analytic_axial_bar_payload() -> dict[str, Any]:
@@ -690,6 +715,7 @@ def build_linear_reference_artifacts(
     write_models: bool = False,
 ) -> dict[str, dict[str, Any]]:
     repo_root = repo_root.resolve()
+    source_checksums = _source_checksums(repo_root)
     analytic_payload = analytic_axial_bar_payload()
     mechanism_guard_payload = mechanism_payload()
     rigid_body_guard_payload = rigid_body_payload()
@@ -822,15 +848,7 @@ def build_linear_reference_artifacts(
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "source_commit_sha": git_head(repo_root),
         "engine_version": ANALYSIS_ENGINE_VERSION,
-        "input_checksums": input_checksums(
-            [
-                Path("src/structural_analysis/assembly/linear_static.py"),
-                Path("src/structural_analysis/solvers/linear/static.py"),
-                Path("src/structural_analysis/api/core.py"),
-                Path("src/structural_analysis/schemas/result.schema.json"),
-            ],
-            repo_root=repo_root,
-        ),
+        "input_checksums": source_checksums,
         "status": "ready" if contract_pass else "blocked",
         "contract_pass": contract_pass,
         "claim_boundary_version": CLAIM_BOUNDARY_VERSION,

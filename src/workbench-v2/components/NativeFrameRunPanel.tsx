@@ -9,7 +9,7 @@ import { StateChip } from './StateChip'
 
 interface NativeFrameRunPanelProps {
   submissionUrl?: string
-  onJobAvailable: (jobViewUrl: string) => void
+  onJobAvailable: (jobViewUrl: string, jobId: string) => void
 }
 
 type PanelStatus = 'idle' | 'reading' | 'submitting' | 'running' | 'succeeded' | 'failed' | 'cancelled'
@@ -66,7 +66,7 @@ export function NativeFrameRunPanel({
         reportId: reportId.trim(),
         onQueued: () => setStatus('running'),
       })
-      onJobAvailable(outcome.jobViewUrl)
+      onJobAvailable(outcome.jobViewUrl, outcome.jobId)
       if (outcome.status === 'succeeded') {
         setStatus('succeeded')
       } else if (outcome.status === 'failed') {
@@ -87,7 +87,7 @@ export function NativeFrameRunPanel({
     setError('')
     try {
       const outcome = await cancelNativeFrameJob(submissionUrl, jobId)
-      onJobAvailable(outcome.jobViewUrl)
+      onJobAvailable(outcome.jobViewUrl, outcome.jobId)
       setStatus('cancelled')
     } catch (reason: unknown) {
       setError(String((reason as Error)?.message ?? reason))

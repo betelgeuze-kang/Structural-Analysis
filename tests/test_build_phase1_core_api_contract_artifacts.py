@@ -1,24 +1,21 @@
 from __future__ import annotations
 
-import importlib.util
+from hashlib import sha256
 import json
 from pathlib import Path
-import sys
+
+import pytest
+
+from scripts import (
+    build_phase1_core_api_contract_artifacts,
+    build_phase2_linear_reference_artifacts as linear,
+    build_phase2_whole_model_buckling_artifacts as buckling,
+)
+from structural_analysis.benchmark import analytic_frame
 
 
-SCRIPT_PATH = (
-    Path(__file__).resolve().parent.parent
-    / "scripts"
-    / "build_phase1_core_api_contract_artifacts.py"
-)
-SPEC = importlib.util.spec_from_file_location(
-    "build_phase1_core_api_contract_artifacts",
-    SCRIPT_PATH,
-)
-build_phase1_core_api_contract_artifacts = importlib.util.module_from_spec(SPEC)
-sys.modules[SPEC.name] = build_phase1_core_api_contract_artifacts
-assert SPEC.loader is not None
-SPEC.loader.exec_module(build_phase1_core_api_contract_artifacts)
+ROOT = Path(__file__).resolve().parents[1]
+LOAD_PARSER = Path("src/structural_analysis/model/linear_static_loads.py")
 
 
 def _write_json(path: Path, payload: dict) -> None:
@@ -51,7 +48,7 @@ def test_contract_artifacts_cover_model_health_and_authoritative_frame_path(
     paths = _paths(tmp_path)
 
     artifacts = build_phase1_core_api_contract_artifacts.write_contract_artifacts(
-        repo_root=tmp_path,
+        repo_root=ROOT,
         **paths,
     )
 
@@ -203,12 +200,12 @@ def test_contract_artifacts_cover_model_health_and_authoritative_frame_path(
 def test_check_detects_model_health_contract_artifact_drift(tmp_path: Path) -> None:
     paths = _paths(tmp_path)
     build_phase1_core_api_contract_artifacts.write_contract_artifacts(
-        repo_root=tmp_path,
+        repo_root=ROOT,
         **paths,
     )
 
     ok, message = build_phase1_core_api_contract_artifacts.check_contract_artifacts(
-        repo_root=tmp_path,
+        repo_root=ROOT,
         **paths,
     )
     assert ok is True
@@ -219,7 +216,7 @@ def test_check_detects_model_health_contract_artifact_drift(tmp_path: Path) -> N
     _write_json(paths["result_out"], result)
 
     ok, message = build_phase1_core_api_contract_artifacts.check_contract_artifacts(
-        repo_root=tmp_path,
+        repo_root=ROOT,
         **paths,
     )
     assert ok is False
@@ -231,7 +228,7 @@ def test_check_detects_authoritative_frame_contract_artifact_drift(
 ) -> None:
     paths = _paths(tmp_path)
     build_phase1_core_api_contract_artifacts.write_contract_artifacts(
-        repo_root=tmp_path,
+        repo_root=ROOT,
         **paths,
     )
 
@@ -240,7 +237,7 @@ def test_check_detects_authoritative_frame_contract_artifact_drift(
     _write_json(paths["frame_result_out"], frame_result)
 
     ok, message = build_phase1_core_api_contract_artifacts.check_contract_artifacts(
-        repo_root=tmp_path,
+        repo_root=ROOT,
         **paths,
     )
     assert ok is False
@@ -250,7 +247,7 @@ def test_check_detects_authoritative_frame_contract_artifact_drift(
 def test_check_detects_cli_contract_artifact_drift(tmp_path: Path) -> None:
     paths = _paths(tmp_path)
     build_phase1_core_api_contract_artifacts.write_contract_artifacts(
-        repo_root=tmp_path,
+        repo_root=ROOT,
         **paths,
     )
 
@@ -259,8 +256,64 @@ def test_check_detects_cli_contract_artifact_drift(tmp_path: Path) -> None:
     _write_json(paths["cli_result_out"], cli_result)
 
     ok, message = build_phase1_core_api_contract_artifacts.check_contract_artifacts(
-        repo_root=tmp_path,
+        repo_root=ROOT,
         **paths,
     )
     assert ok is False
     assert message == "phase1_core_api_contract_mismatch:cli_result"
+
+
+@pytest.mark.parametrize(
+    ("build", "section", "source"),
+    [
+        (analytic_frame.build_analytic_frame_verification_artifact, ("source",), LOAD_PARSER),
+        (build_phase1_core_api_contract_artifacts.build_contract_artifacts, ("summary",), LOAD_PARSER),
+        (linear.build_linear_reference_artifacts, ("summary",), LOAD_PARSER),
+        (buckling.build_phase2_whole_model_buckling_artifacts, ("result", "source"), LOAD_PARSER),
+        (linear.build_linear_reference_artifacts, ("summary",), Path("src/structural_analysis/results/schema.py")),
+        (linear.build_linear_reference_artifacts, ("summary",), Path("src/structural_analysis/results/validation.py")),
+    ],
+)
+def test_linear_receipt_binds_required_source(
+    tmp_path: Path, build, section: tuple[str, ...], source: Path
+) -> None:
+    def manifest(root: Path) -> dict[Path, str]:
+        payload = build(repo_root=root)
+        for key in section:
+            payload = payload[key]
+        return {Path(k): v for k, v in payload["input_checksums"].items()}
+
+    baseline = manifest(ROOT)
+    original = (ROOT / source).read_bytes()
+    assert baseline[source] == "sha256:" + sha256(original).hexdigest()
+
+    # Only the source snapshot changes. Do not import the copy or write tracked receipts.
+    for path in baseline:
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if path != source:
+            target.write_bytes((ROOT / path).read_bytes())
+
+    with pytest.raises(ValueError, match=f"source_missing:{source.as_posix()}"):
+        manifest(tmp_path)
+
+    changed = original + b"\n# source identity only\n"
+    (tmp_path / source).write_bytes(changed)
+    assert manifest(tmp_path) == {
+        **baseline,
+        source: "sha256:" + sha256(changed).hexdigest(),
+    }
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        build_phase1_core_api_contract_artifacts.write_contract_artifacts,
+        linear.write_linear_reference_artifacts,
+    ],
+)
+def test_invalid_parser_stops_writers_before_model_output(tmp_path: Path, write) -> None:
+    (tmp_path / LOAD_PARSER).mkdir(parents=True)
+    with pytest.raises(ValueError, match=f"source_missing:{LOAD_PARSER.as_posix()}"):
+        write(repo_root=tmp_path)
+    assert not (tmp_path / "implementation").exists()

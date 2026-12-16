@@ -1,3 +1,4 @@
+import { REVIEW_DRAFT_STORAGE_PREFIX } from '../../src/workbench-v2/model/reviewDraft'
 import { expect, test, type Page } from '@playwright/test'
 
 const baseUrl = process.env.WORKBENCH_V2_BASE_URL ?? 'http://127.0.0.1:4373'
@@ -63,17 +64,17 @@ test.describe('Workbench v2 — live evidence provider guardrails', () => {
 
   test('never writes a draft for a commit key that the read policy rejects', async ({ page }) => {
     const sourceCommitSha = 'c'.repeat(257)
-    await page.addInitScript(() => {
+    await page.addInitScript((storagePrefix) => {
       const nativeSetItem = Storage.prototype.setItem
       const writeCounter = window as unknown as { __reviewDraftWrites: number }
       writeCounter.__reviewDraftWrites = 0
       Storage.prototype.setItem = function setItem(key: string, value: string): void {
-        if (String(key).startsWith('wb2-review-draft:')) {
+        if (String(key).startsWith(storagePrefix)) {
           writeCounter.__reviewDraftWrites += 1
         }
         nativeSetItem.call(this, key, value)
       }
-    })
+    }, REVIEW_DRAFT_STORAGE_PREFIX)
     await page.route('**/evidence/workbench-case.json', async (route) => {
       await route.fulfill({
         status: 200,

@@ -269,9 +269,60 @@ jobs:
                   value[key] = item
               return value
 
-          def strict_json(raw: bytes, label: str):
+          # Product State carries a complete tracked source snapshot for each
+          # supplemental producer. These two immutable schemas declare uint64
+          # maxima, not operational values. Review their bytes and declaration
+          # sites together before changing a pin; never trust a schema suffix.
+          CHECKPOINT_SNAPSHOTS = {
+              (
+                  ".ci/product-state-inputs/bounded-planar-supplemental-attestations/"
+                  f"{family}/artifact/.ci/{producer}/source-snapshot/{path}"
+              ): (path, size, digest, maxima)
+              for family, producer in (
+                  ("linear", "bounded-planar-opensees"),
+                  ("negative", "bounded-planar-negative-opensees"),
+                  ("scaling", "bounded-planar-scaling-opensees"),
+                  ("modal_buckling", "bounded-planar-modal-buckling"),
+                  ("nonlinear_material_recovery", "bounded-planar-nonlinear-material-recovery"),
+              )
+              for path, size, digest, maxima in (
+                  (
+                      "src/structural_analysis/schemas/stateful_corotational_fiber_frame2d_checkpoint_v1.schema.json",
+                      6389, "sha256:86403f58379eedfdb4f309297606b0db5cc2d414424b501cb0dd3cd48cc3896f", 5,
+                  ),
+                  (
+                      "src/structural_analysis/schemas/stateful_fiber_frame2d_checkpoint_v1.schema.json",
+                      5261, "sha256:ae90e16ab1556e132f4a1701f6afb12100d3d908ef58ec773304ca2a7d4fe583", 4,
+                  ),
+              )
+          }
+          checkpoint_blobs = {}
+
+          def strict_json(raw: bytes, label: str, *, member: str | None = None):
+              remaining = 0
+              if member is not None:
+                  pin = CHECKPOINT_SNAPSHOTS.get(member)
+                  if pin and label in {"product_state", "product_state_candidate", "product_state_signed"}:
+                      path, size, digest, remaining = pin
+                      require(
+                          len(raw) == size and sha256(raw) == digest,
+                          "checkpoint_schema_bytes_mismatch:" + label + ":" + member,
+                      )
+                      if path not in checkpoint_blobs:
+                          checkpoint_blobs[path] = source_blob(
+                              path, "checkpoint_schema:" + path, expected_size=size
+                          )
+                      require(
+                          git_blob(raw) == checkpoint_blobs[path],
+                          "checkpoint_schema_source_mismatch:" + label + ":" + member,
+                      )
+                  label += ":" + member
               def integer(token: str) -> int:
+                  nonlocal remaining
                   value = int(token)
+                  if remaining and token == "18446744073709551615":
+                      remaining -= 1
+                      return value
                   require(abs(value) <= MAX_SAFE, "unsafe_json_integer:" + label)
                   return value
               def floating(token: str) -> float:
@@ -279,11 +330,13 @@ jobs:
                   require(math.isfinite(value), "nonfinite_json_number:" + label)
                   return value
               try:
-                  return json.loads(
+                  parsed = json.loads(
                       raw.decode("utf-8"), object_pairs_hook=pairs,
                       parse_int=integer, parse_float=floating,
                       parse_constant=lambda token: fail("nonfinite_json_number:" + label),
                   )
+                  require(remaining == 0, "checkpoint_schema_maxima_mismatch:" + label)
+                  return parsed
               except (UnicodeError, json.JSONDecodeError, ValueError):
                   fail("strict_json_invalid:" + label)
 
@@ -535,7 +588,7 @@ jobs:
                           value = zipped.read(info)
                           require(len(value) == info.file_size, "archive_member_size_changed:" + label)
                           if name.endswith(".json"):
-                              strict_json(value, label + ":" + name)
+                              strict_json(value, label, member=name)
                           files[name] = value
                           aliases.add(alias)
               except (zipfile.BadZipFile, OSError, RuntimeError):
@@ -594,7 +647,7 @@ jobs:
               )
               return api_json(api_root + "/" + endpoint, label)
 
-          def source_blob(path: str, label: str) -> str:
+          def source_blob(path: str, label: str, *, expected_size: int | None = None) -> str:
               payload = api(
                   "contents/" + quote(path, safe="/") + "?ref=" + source,
                   "source_blob:" + label,
@@ -604,7 +657,8 @@ jobs:
                   payload.get("type") == "file" and payload.get("path") == path
                   and isinstance(blob, str) and SHA1.fullmatch(blob)
                   and type(payload.get("size")) is int
-                  and 0 < payload["size"] <= 10_000_000,
+                  and 0 < payload["size"] <= 10_000_000
+                  and (expected_size is None or payload["size"] == expected_size),
                   "source_blob_identity_invalid:" + label,
               )
               return blob
@@ -1732,19 +1786,22 @@ jobs:
               "product_state_run_list_refetch_mismatch",
           )
           product_jobs = workflow_jobs(product_state_run_id, "product_state")
-          required_product_jobs = {
-              "build-current-state", "attest-current-state",
-              "verify-current-state", "replay-final-attestations",
+          # Mirror the collector's exact Product State runner-label policy.
+          product_runner_label_by_job = {
+              "build-current-state": "ubuntu-24.04",
+              "attest-current-state": "ubuntu-latest",
+              "verify-current-state": "ubuntu-24.04",
+              "replay-final-attestations": "ubuntu-latest",
           }
           require(
               len(product_jobs) == 4
-              and {row.get("name") for row in product_jobs} == required_product_jobs
+              and {row.get("name") for row in product_jobs} == set(product_runner_label_by_job)
               and len({row.get("id") for row in product_jobs}) == 4,
               "product_state_exact_four_job_success_required",
           )
           for job in product_jobs:
               github_hosted_job(
-                  job, run=product_state_run_id, labels={"ubuntu-latest"},
+                  job, run=product_state_run_id, labels={product_runner_label_by_job[job["name"]]},
                   label="product_state:" + str(job.get("name")),
               )
           aware_datetime(product_state.get("updated_at"), "product_state_updated_at")

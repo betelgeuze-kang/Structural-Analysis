@@ -9,6 +9,7 @@ from typing import Sequence
 
 from structural_analysis.api._output_integrity import (
     OutputPathValidationError,
+    OutputSerializationError,
     resolve_distinct_output_paths,
     write_json_pair,
 )
@@ -19,7 +20,11 @@ from structural_analysis.generated_capabilities import (
     CURRENT_STATE_AUTHORITY,
     capabilities,
 )
-from structural_analysis.results.validation import validate
+from structural_analysis.results.validation import (
+    ReferenceInputError,
+    load_validation_reference,
+    validate,
+)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -97,6 +102,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     except OutputPathValidationError as error:
         parser.error(str(error))
 
+    try:
+        reference = load_validation_reference(args.reference)
+    except ReferenceInputError as error:
+        parser.error(str(error))
+
     model = load_model(args.model_path)
     config = AnalysisConfig(
         analysis_type=args.analysis_type,
@@ -110,14 +120,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         eigen_backend=args.eigen_backend,
     )
     result = analyze(model, config)
-    report = validate(result, args.reference)
+    report = validate(result, reference)
 
-    write_json_pair(
-        result_path,
-        result.to_dict(),
-        report_path,
-        report.to_dict(),
-    )
+    try:
+        write_json_pair(
+            result_path,
+            result.to_dict(),
+            report_path,
+            report.to_dict(),
+        )
+    except OutputSerializationError as error:
+        parser.error(str(error))
     return 0 if report.contract_pass else 2
 
 

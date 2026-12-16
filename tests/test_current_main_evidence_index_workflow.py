@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 from copy import deepcopy
 from datetime import datetime
+import hashlib
 import io
 import json
 import math
@@ -1212,6 +1213,125 @@ def test_consumer_requires_all_four_product_state_stages() -> None:
     assert "product_state_four_stage_success_required" in product_state
 
 
+def _run_privileged_product_state_job_gate(api, target) -> None:
+    # Execute the exact privileged workflow block, with REST responses mocked.
+    # The real job runner and artifact/attestation steps are not invoked.
+    tree = _inline_tree()
+    selected = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name in {
+            "fail", "require", "positive", "aware_datetime", "workflow_jobs", "github_hosted_job",
+        }
+    ]
+    start = next(i for i, node in enumerate(tree.body) if "product_jobs" in _assignment_names(node))
+    stop = next(i for i, node in enumerate(tree.body) if "product_inventory" in _assignment_names(node))
+    namespace = {
+        "MAX_SAFE": 9_007_199_254_740_991,
+        "api": api,
+        "datetime": datetime,
+        "source": target["head_sha"],
+        "product_state_run_id": target["id"],
+        "product_state": {**target, "updated_at": "2026-12-15T00:00:00Z"},
+    }
+    exec(
+        compile(
+            ast.Module(body=selected + tree.body[start:stop], type_ignores=[]),
+            "<privileged-product-state-job-gate>",
+            "exec",
+        ),
+        namespace,
+    )
+
+
+@pytest.mark.parametrize("boundary", ["collector", "privileged"])
+@pytest.mark.parametrize(
+    ("changed_job", "mutation"),
+    [
+        pytest.param(None, {}, id="producer-labels"),
+        pytest.param("build-current-state", {"labels": ["ubuntu-latest"]}, id="wrong-build-image"),
+        pytest.param("verify-current-state", {"labels": ["ubuntu-latest"]}, id="wrong-verify-image"),
+        pytest.param("attest-current-state", {"labels": ["ubuntu-24.04"]}, id="wrong-attest-image"),
+        pytest.param("replay-final-attestations", {"labels": ["ubuntu-24.04"]}, id="wrong-replay-image"),
+        pytest.param(
+            "build-current-state",
+            {"labels": ["ubuntu-24.04", "ubuntu-latest"]},
+            id="multiple-labels",
+        ),
+        pytest.param(
+            "build-current-state",
+            {"labels": ["self-hosted"]},
+            id="self-hosted-label",
+        ),
+        pytest.param(
+            "verify-current-state",
+            {"runner_group_name": "Self-hosted"},
+            id="self-hosted-with-expected-label",
+        ),
+    ],
+)
+def test_product_state_runner_contract_uses_exact_producer_job_labels(
+    boundary, changed_job, mutation,
+) -> None:
+    from scripts import build_current_main_evidence_index as builder
+
+    producer = ROOT / ".github/workflows/product-state-current.yml"
+    declared_jobs = yaml.safe_load(producer.read_text())["jobs"]
+    target, _ = _product_state_inventory_rows()
+    run_id = target["id"]
+    records = []
+    for job_id, (stage, config) in enumerate(declared_jobs.items(), start=100):
+        runner_id = job_id + 100
+        row = {
+            "id": job_id,
+            "name": stage,
+            "run_id": run_id,
+            "run_attempt": 1,
+            "head_sha": target["head_sha"],
+            "status": "completed",
+            "conclusion": "success",
+            "labels": [config["runs-on"]],
+            "runner_group_id": 0,
+            "runner_group_name": "GitHub Actions",
+            "runner_id": runner_id,
+            "runner_name": f"GitHub Actions {runner_id}",
+        }
+        if stage == changed_job:
+            row.update(mutation)
+        records.append(row)
+
+    class FakeApi:
+        repository = "owner/repository"
+
+        def json(self, endpoint, label):
+            if endpoint == (
+                "actions/workflows/product-state-current.yml/runs?branch=main"
+                f"&head_sha={target['head_sha']}&per_page=100"
+            ):
+                return {"workflow_runs": [target], "total_count": 1}
+            if endpoint == f"actions/runs/{run_id}/attempts/1":
+                return target
+            if endpoint == f"actions/runs/{run_id}/attempts/1/jobs?per_page=100":
+                return {"jobs": records, "total_count": len(records)}
+            pytest.fail(f"Unexpected REST read: {endpoint} ({label})")
+
+    api = FakeApi()
+
+    def validate():
+        if boundary == "collector":
+            assert builder._product_state_run(api, target["head_sha"], run_id) == target
+        else:
+            _run_privileged_product_state_job_gate(api.json, target)
+
+    if changed_job is None:
+        validate()
+    else:
+        error = builder.EvidenceIndexError if boundary == "collector" else SystemExit
+        with pytest.raises(error, match=f"^github_hosted_job_identity_invalid:product_state:{changed_job}$"):
+            validate()
+
+
 def test_evidence_index_is_an_explicit_github_hosted_lane() -> None:
     assert (
         str(WORKFLOW.relative_to(ROOT)) in runner_policy.DEFAULT_GITHUB_HOSTED_WORKFLOWS
@@ -1509,17 +1629,31 @@ def test_privileged_validator_allows_exact_product_nonpromotion_containers() -> 
 
 def _inline_archive_namespace() -> dict[str, object]:
     tree = _inline_tree()
-    wanted = {"fail", "require", "pairs", "strict_json", "safe_archive"}
+    wanted = {
+        "fail",
+        "require",
+        "pairs",
+        "strict_json",
+        "safe_archive",
+        "git_blob",
+        "sha256",
+        "source_blob",
+    }
     selected = [
         node
         for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name in wanted
+        if (isinstance(node, ast.FunctionDef) and node.name in wanted)
+        or _assignment_names(node) & {"CHECKPOINT_SNAPSHOTS", "checkpoint_blobs"}
     ]
     namespace: dict[str, object] = {
+        "hashlib": hashlib,
         "io": io,
         "json": json,
         "math": math,
         "PurePosixPath": PurePosixPath,
+        "quote": quote,
+        "source": "a" * 40,
+        "SHA1": re.compile("[0-9a-f]{40}"),
         "stat": stat,
         "unicodedata": unicodedata,
         "zipfile": zipfile,
@@ -1530,6 +1664,169 @@ def _inline_archive_namespace() -> dict[str, object]:
         namespace,
     )
     return namespace
+
+
+_SNAPSHOT_ROOT = ".ci/product-state-inputs/bounded-planar-supplemental-attestations"
+_SCHEMAS = {
+    "src/structural_analysis/schemas/stateful_corotational_fiber_frame2d_checkpoint_v1.schema.json": (
+        "sectionState",
+        "basicBeamState",
+        "corotationalElementState",
+    ),
+    "src/structural_analysis/schemas/stateful_fiber_frame2d_checkpoint_v1.schema.json": (
+        "sectionState",
+        "elementState",
+    ),
+}
+_PRODUCT_LABELS = ("product_state", "product_state_candidate", "product_state_signed")
+
+
+def _snapshot_members() -> dict[str, bytes]:
+    # Follow the producer/consumer paths, independently of the validator's pins.
+    producer = (WORKFLOW.parent / "product-state-current.yml").read_text()
+    families = re.findall(
+        r"^ +([a-z_]+) \.github/workflows/\S+ \S+ (\.ci/\S+)/technical-receipt\.json$",
+        producer,
+        re.MULTILINE,
+    )
+    assert len(families) == 5
+    return {
+        f"{_SNAPSHOT_ROOT}/{family}/artifact/{directory}/source-snapshot/{path}": (
+            ROOT / path
+        ).read_bytes()
+        for family, directory in families
+        for path in _SCHEMAS
+    }
+
+
+def _scan_members(namespace, members, label="product_state", *, member_limit=10_000):
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zipped:
+        for name, data in members.items():
+            zipped.writestr(name, data)
+    return namespace["safe_archive"](
+        archive.getvalue(),
+        label,
+        archive_limit=200_000,
+        entries=20,
+        member=member_limit,
+        total_limit=200_000,
+    )
+
+
+def _source_metadata(path):
+    assert path in _SCHEMAS
+    raw = (ROOT / path).read_bytes()
+    oid = hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest()
+    return {"path": path, "size": len(raw), "type": "file", "sha": oid}
+
+
+def test_privileged_snapshot_schema_pins_match_only_uint64_maxima() -> None:
+    namespace = _inline_archive_namespace()
+    requests = []
+
+    def contents(endpoint, label):
+        for path in _SCHEMAS:
+            if endpoint == f"contents/{path}?ref={namespace['source']}":
+                requests.append(path)
+                return _source_metadata(path)
+        pytest.fail(f"unexpected contents request: {endpoint}")
+
+    namespace["api"] = contents
+    members = _snapshot_members()
+    for label in _PRODUCT_LABELS:
+        assert _scan_members(namespace, members, label) == members
+        mixed = {**members, "runtime.json": b'{"id":9007199254740991}'}
+        assert _scan_members(namespace, mixed, label) == mixed
+        mixed["runtime.json"] = b'{"id":9007199254740992}'
+        with pytest.raises(SystemExit, match="unsafe_json_integer"):
+            _scan_members(namespace, mixed, label)
+    assert sorted(requests) == sorted(_SCHEMAS)
+    assert set(namespace["CHECKPOINT_SNAPSHOTS"]) == set(members)
+    for path, definitions in _SCHEMAS.items():
+        raw = (ROOT / path).read_bytes()
+        schema = json.loads(raw)
+        assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
+        assert (
+            schema["$id"]
+            == "https://structural-analysis.local/schemas/" + Path(path).name
+        )
+        # Removing precisely these declarations must leave strictly safe JSON.
+        slots = [schema["properties"][field] for field in ("epoch", "step_index")]
+        slots.extend(
+            schema["$defs"][name]["properties"]["step_index"] for name in definitions
+        )
+        for slot in slots:
+            assert slot == {"type": "integer", "minimum": 0, "maximum": 2**64 - 1}
+            del slot["maximum"]
+        namespace["strict_json"](json.dumps(schema).encode(), path)
+
+
+def test_privileged_snapshot_requires_pinned_bytes_and_source_blob() -> None:
+    namespace = _inline_archive_namespace()
+    members = _snapshot_members()
+    for name, raw in members.items():
+        for changed in (
+            raw + b" ",
+            raw[:-2],
+            b"{}",
+            b'{"a":1,"a":2}',
+            raw.replace(b"18446744073709551615", b"18446744073709551614", 1),
+            raw.replace(b'"maximum"', b'"minimum"', 1),
+            raw.replace(b'"maximum"', b'"runtime"', 1),
+        ):
+            with pytest.raises(SystemExit, match="checkpoint_schema_bytes_mismatch"):
+                _scan_members(namespace, {name: changed})
+    name, raw = next(iter(members.items()))
+    metadata = _source_metadata(next(iter(_SCHEMAS)))
+    for changed in ({"size": 1}, {"type": "dir"}, {"path": "other.json"}):
+        namespace["api"] = lambda endpoint, label: {**metadata, **changed}
+        with pytest.raises(SystemExit, match="source_blob_identity_invalid"):
+            _scan_members(namespace, {name: raw})
+    namespace["api"] = lambda endpoint, label: {**metadata, "sha": "f" * 40}
+    with pytest.raises(SystemExit, match="checkpoint_schema_source_mismatch"):
+        _scan_members(namespace, {name: raw})
+    with pytest.raises(SystemExit, match="archive_member_size_invalid"):
+        _scan_members(namespace, {name: raw}, member_limit=len(raw) - 1)
+
+
+def test_privileged_snapshot_exception_cannot_authorize_operational_json() -> None:
+    namespace = _inline_archive_namespace()
+    name, raw = next(iter(_snapshot_members().items()))
+    for label in (
+        "candidate",
+        "product_state_roots",
+        "product_state:other",
+        "linear:handoff",
+    ):
+        with pytest.raises(SystemExit, match="unsafe_json_integer"):
+            _scan_members(namespace, {name: raw}, label)
+    for other in (
+        name.replace("/linear/", "/negative/"),
+        name.replace("/artifact/", "/other/"),
+        name.replace("stateful_", "Stateful_"),
+        "other/" + Path(name).name,
+        "artifacts/manifests/product_state.current.v1.json",
+    ):
+        with pytest.raises(SystemExit, match="unsafe_json_integer"):
+            _scan_members(namespace, {other: raw})
+    for label in _PRODUCT_LABELS:
+        with pytest.raises(SystemExit, match="unsafe_json_integer"):
+            namespace["strict_json"](raw, f"{label}:{name}")
+        for value in (2**53, -(2**53), 2**64 - 1):
+            with pytest.raises(SystemExit, match="unsafe_json_integer"):
+                _scan_members(
+                    namespace,
+                    {"ordinary.schema.json": json.dumps({"maximum": value}).encode()},
+                    label,
+                )
+    for bad, reason in (
+        (b'{"a":1,"a":2}', "duplicate_json_key"),
+        (b"{", "strict_json_invalid"),
+        (b'{"id":NaN}', "nonfinite_json_number"),
+    ):
+        with pytest.raises(SystemExit, match=reason):
+            _scan_members(namespace, {"ordinary.json": bad})
 
 
 @pytest.mark.parametrize(

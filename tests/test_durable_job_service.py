@@ -233,6 +233,69 @@ def test_worker_lease_expires_requeues_and_rejects_stale_token(tmp_path: Path) -
     assert report["event_count"] == 5
 
 
+def test_recovered_claim_starts_lease_after_candidate_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "jobs"
+    clock = MutableClock()
+    service = _service(root, clock=clock)
+    submitted = _submit(service)
+    worker = {"worker_id": "worker-a", "authorization_token": WORKER_TOKEN}
+    stale = service.claim_next(lease_seconds=5, **worker)
+    assert stale is not None
+    clock.advance(5)
+
+    service = _service(root, clock=clock)
+    recover_at = clock.value
+    snapshot = service._rc_control_snapshot
+
+    def validate_after_requeue(connection, row, *, required=False):
+        state = snapshot(connection, row, required=required)
+        if row["job_id"] == submitted.job_id and row["status"] == "queued":
+            clock.advance(6)
+        return state
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "_rc_control_snapshot", validate_after_requeue)
+        recovered = service.claim_next(lease_seconds=5, **worker)
+
+    granted_at = recover_at + timedelta(seconds=6)
+    assert clock.value == granted_at
+    assert recovered is not None
+    assert recovered.job.job_id == submitted.job_id
+    assert recovered.job.status == "running"
+    assert recovered.job.attempt == 2
+    assert recovered.request_bytes == stale.request_bytes
+    assert recovered.checkpoint_bytes is None
+    assert recovered.lease_token != stale.lease_token
+
+    # The recovered lease must be usable when first returned.
+    renewed = service.heartbeat(
+        submitted.job_id, lease_token=recovered.lease_token, lease_seconds=5, **worker
+    )
+    assert renewed.attempt == 2
+    assert recovered.job.lease_expires_at is not None
+    assert datetime.fromisoformat(
+        recovered.job.lease_expires_at.replace("Z", "+00:00")
+    ) == granted_at + timedelta(seconds=5)
+    assert datetime.fromisoformat(
+        recovered.job.updated_at.replace("Z", "+00:00")
+    ) == granted_at
+    assert renewed.lease_expires_at == recovered.job.lease_expires_at
+
+    with pytest.raises(JobServiceError, match="lease_unauthorized"):
+        service.heartbeat(submitted.job_id, lease_token=stale.lease_token, **worker)
+    clock.advance(5)
+    with pytest.raises(JobServiceError, match="lease_expired"):
+        service.heartbeat(submitted.job_id, lease_token=recovered.lease_token, **worker)
+
+    report = service.validate_integrity(
+        submitted.job_id, tenant_id="tenant-a", authorization_token=TENANT_A_TOKEN
+    )
+    assert report["contract_pass"] is True
+    assert report["event_count"] == 5
+
+
 def test_exact_checkpoint_resume_survives_service_restart_and_matches_full_path(
     tmp_path: Path,
 ) -> None:

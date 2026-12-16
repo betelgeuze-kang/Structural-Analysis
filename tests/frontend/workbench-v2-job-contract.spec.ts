@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { createHash } from 'node:crypto'
-import { loadWorkbenchJob } from '../../src/workbench-v2/model/jobProvider'
+import { loadWorkbenchJob, readWorkbenchJobViewResponse } from '../../src/workbench-v2/model/jobProvider'
 import { validateWorkbenchJobView } from '../../src/workbench-v2/model/jobSchema'
 
 const hash = `sha256:${'1'.repeat(64)}`
@@ -35,6 +35,83 @@ test('Workbench accepts the exact read-only queued job projection', () => {
   const validation = validateWorkbenchJobView(queuedJob())
   expect(validation.ok).toBe(true)
   expect(validation.value?.status).toBe('queued')
+})
+
+test.describe('Workbench job identity', () => {
+  const origin = 'https://workbench.test'
+  const jobId = `job_${'a'.repeat(32)}`
+  const otherId = `job_${'b'.repeat(32)}`
+  const rejected = { status: 'error', job: null, errors: ['job API request failed'] }
+  const published = {
+    ...queuedJob(), status: 'succeeded', revision: 2, attempt: 1,
+    progress: { completed_steps: 4, total_steps: 4 },
+    result: { role: 'result', content_hash: hash, byte_length: 10, media_type: 'application/json' },
+    evidence: { role: 'evidence', content_hash: hash, byte_length: 10, media_type: 'application/json' },
+  }
+
+  async function standalone(url: string, view: unknown, credentialed = false) {
+    const originalFetch = globalThis.fetch
+    const originalLocation = Object.getOwnPropertyDescriptor(globalThis, 'location')
+    const calls: Array<{ url: string; authorized: boolean }> = []
+    Object.defineProperty(globalThis, 'location', { value: { origin }, configurable: true })
+    globalThis.fetch = async (input, init) => {
+      calls.push({ url: String(input), authorized: new Headers(init?.headers).has('Authorization') })
+      return calls.length === 1 ? Response.json(view) : new Response(null, { status: 404 })
+    }
+    try {
+      const authorize = credentialed ? () => ({ tenantId: 'test', bearerToken: 'test' }) : undefined
+      const loaded = await loadWorkbenchJob(url, undefined, authorize)
+      return { loaded, calls }
+    } finally {
+      globalThis.fetch = originalFetch
+      if (originalLocation) Object.defineProperty(globalThis, 'location', originalLocation)
+      else Reflect.deleteProperty(globalThis, 'location')
+    }
+  }
+
+  test('a different queued job cannot be displayed through a standalone URL', async () => {
+    const url = `${origin}/v1/jobs/${otherId}`
+    expect(await standalone(url, queuedJob())).toEqual({ loaded: rejected, calls: [{ url, authorized: false }] })
+  })
+
+  for (const authorized of [false, true]) {
+    test(`a different published job cannot trigger artifact reads (authorization: ${authorized})`, async () => {
+      const path = `/api/v1/jobs/${otherId}`
+      expect(await standalone(`${path}/`, published, authorized)).toEqual({
+        loaded: rejected, calls: [{ url: origin + path, authorized }],
+      })
+    })
+  }
+
+  test('a standalone status URL can use an encoded job ID', async () => {
+    expect((await standalone(`/status/${otherId.replace('_', '%5F')}`, queuedJob())).loaded).toEqual(rejected)
+    expect((await standalone(`/status/${jobId.replace('_', '%5F')}`, queuedJob(), true)).loaded)
+      .toMatchObject({ status: 'ready', job: { job_id: jobId } })
+  })
+
+  test('standalone aliases are opaque, including encoded delimiters and literal percent signs', async () => {
+    for (const url of ['/status/current', `/status/current%2F${otherId}`, '/status/100%']) {
+      expect((await standalone(url, queuedJob())).loaded).toMatchObject({ status: 'ready', job: { job_id: jobId } })
+    }
+  })
+
+  test('a session still requires an exact job ID, not an alias', async () => {
+    for (const id of [otherId, 'current']) {
+      const calls: Array<string | undefined> = []
+      const session = { async get(role?: string) { calls.push(role); return Response.json(published) } }
+      expect(await loadWorkbenchJob(`${origin}/v1/jobs/${id}`, undefined, undefined, session)).toEqual(rejected)
+      expect(calls).toEqual([undefined])
+    }
+    const session = { async get() { return Response.json(queuedJob()) } }
+    expect(await loadWorkbenchJob(`${origin}/v1/jobs/${jobId}/`, undefined, undefined, session))
+      .toMatchObject({ status: 'ready', job: { job_id: jobId } })
+  })
+
+  test('lightweight reads check a known ID but allow a new submission to supply its ID', async () => {
+    await expect(readWorkbenchJobViewResponse(Response.json(queuedJob()), otherId)).rejects.toThrow('job_view_identity_mismatch')
+    await expect(readWorkbenchJobViewResponse(Response.json(queuedJob()), jobId)).resolves.toEqual(queuedJob())
+    await expect(readWorkbenchJobViewResponse(Response.json(queuedJob()))).resolves.toEqual(queuedJob())
+  })
 })
 
 test('Workbench rejects premature result publication and hidden fields', () => {

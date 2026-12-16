@@ -19,6 +19,7 @@ const specs = savedReportMode ? [
   'tests/frontend/rc-corotational-report-browser.spec.ts',
 ] : [
   'tests/frontend/workbench-v2-e2e.spec.ts',
+  'tests/frontend/legacy-core-api-contract.spec.ts',
   'tests/frontend/workbench-v2-rc-workspace.spec.ts',
   'tests/frontend/rc-model-editor.spec.ts',
   'tests/frontend/rc-scenario-comparison.spec.ts',

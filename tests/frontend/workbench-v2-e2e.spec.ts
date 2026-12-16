@@ -1,3 +1,4 @@
+import { REVIEW_DRAFT_STORAGE_PREFIX } from '../../src/workbench-v2/model/reviewDraft'
 import { expect, test, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
@@ -389,7 +390,12 @@ test.describe('Workbench v2 — provider, evidence, benchmarks', () => {
     await expect(recovery.locator('[data-native-frame-element-recovery-claim-boundary]')).toContainText(/not a stress contour/i)
   })
 
-  async function verifyNativeSubmission(page: Page, publicationWindow = false): Promise<void> {
+  async function verifyNativeSubmission(
+    page: Page,
+    mode: 'success' | 'publication-window' | 'wrong-readback' = 'success',
+  ): Promise<void> {
+    const publicationWindow = mode !== 'success'
+    const wrongReadback = mode === 'wrong-readback'
     const result = nativeFrameResultFixture()
     const model = await nativeFrameModelFixture()
     model.model_id = 'browser-upload'
@@ -468,6 +474,7 @@ test.describe('Workbench v2 — provider, evidence, benchmarks', () => {
     const pollingObserved = new Promise<void>((resolve) => { releaseRun = resolve })
     let polls = 0
     let runRequests = 0
+    let manifestRequests = 0
     await page.route('**/api/v1/frame3d/jobs/*/run', async (route) => {
       runRequests += 1
       if (publicationWindow) await pollingObserved
@@ -483,12 +490,19 @@ test.describe('Workbench v2 — provider, evidence, benchmarks', () => {
         }) })
         releaseRun?.()
       } else {
-        await route.fulfill({ contentType: 'application/json', body: JSON.stringify(jobView('succeeded')) })
+        const view = jobView('succeeded')
+        if (wrongReadback && polls === 3) {
+          // The first two GETs reconcile the run; only the Workbench's later
+          // artifact read receives another well-formed job with a valid bundle.
+          view.job_id = `job_${submittedJobId[4] === '0' ? '1' : '0'}${submittedJobId.slice(5)}`
+        }
+        await route.fulfill({ contentType: 'application/json', body: JSON.stringify(view) })
       }
     })
-    await page.route('**/api/v1/frame3d/jobs/*/bundle/manifest.json', (route) => route.fulfill({
-      contentType: 'application/json', body: manifestBody,
-    }))
+    await page.route('**/api/v1/frame3d/jobs/*/bundle/manifest.json', (route) => {
+      manifestRequests += 1
+      return route.fulfill({ contentType: 'application/json', body: manifestBody })
+    })
     await page.route('**/api/v1/frame3d/jobs/*/bundle/model-ir.json', (route) => route.fulfill({
       contentType: 'application/json', body: modelBytes,
     }))
@@ -521,6 +535,15 @@ test.describe('Workbench v2 — provider, evidence, benchmarks', () => {
       load_source: { kind: 'pattern', id: 'LC1' },
       claim_boundary: 'browser_submission_to_bounded_loopback_native_job_not_result_design_or_release_authority',
     })
+    if (wrongReadback) {
+      const panel = page.locator('[data-native-frame-artifacts]')
+      await expect(panel).toHaveAttribute('data-native-frame-artifacts', 'invalid')
+      await expect(panel).toContainText('native_job_view_identity_mismatch')
+      await expect(panel.locator('[data-native-frame-result-ir]')).toHaveCount(0)
+      expect(polls).toBe(3)
+      expect(manifestRequests).toBe(0)
+      return
+    }
     const panel = page.locator('[data-native-frame-artifacts="ready"]')
     await expect(panel).toHaveAttribute('data-native-frame-integrity', 'bundle_verified')
     await expect(panel.locator('[data-native-frame-result-ir="verified"]')).toBeVisible()
@@ -533,7 +556,11 @@ test.describe('Workbench v2 — provider, evidence, benchmarks', () => {
   })
 
   test('submits and runs ModelIR through strict bundle replay after a publication-window poll error', async ({ page }) => {
-    await verifyNativeSubmission(page, true)
+    await verifyNativeSubmission(page, 'publication-window')
+  })
+
+  test('blocks publication when native Workbench readback returns a different job', async ({ page }) => {
+    await verifyNativeSubmission(page, 'wrong-readback')
   })
 
   test('with no published bundle, evidence reader shows only unavailable — readiness is not inferred', async ({ page }) => {
@@ -578,6 +605,69 @@ test.describe('Workbench v2 — commercial layout, review draft, benchmarks', ()
     await expect(compare.locator('[data-wb2-unavailable]')).toBeVisible()
   })
 
+  test('keeps reviewer drafts and exports bound to the active case, not just its commit', async ({ page }) => {
+    const legacyKey = 'wb2-review-draft:demo-local'
+    const legacyValue = JSON.stringify({
+      sourceCommitSha: 'demo-local',
+      decision: 'pass',
+      reviewer: 'Unbound old draft',
+      comment: 'Do not attribute this to a case',
+      updatedAt: '2026-07-19T00:00:00.000Z',
+    })
+    await page.addInitScript(({ key, value }) => {
+      if (window !== window.top || sessionStorage.getItem('seeded-legacy-review')) return
+      sessionStorage.setItem('seeded-legacy-review', 'true')
+      localStorage.setItem(key, value)
+    }, { key: legacyKey, value: legacyValue })
+    await open(page)
+
+    async function exportCurrent() {
+      const pending = page.waitForEvent('download')
+      await page.locator('[data-wb2-export]').click()
+      const file = await (await pending).path()
+      expect(file).not.toBeNull()
+      const bundle = JSON.parse(await readFile(file!, 'utf8'))
+      expect(bundle.review_envelope.reviewer_draft).toEqual(bundle.reviewer_draft)
+      expect(bundle.reviewer_draft.caseBinding).toEqual({
+        dataMode: bundle.data_mode,
+        sourcePath: bundle.immutable_analysis_core.source_path,
+        sourceSha256: bundle.immutable_analysis_core.source_sha256,
+        sourceCommitSha: bundle.immutable_analysis_core.source_commit_sha,
+      })
+      return bundle
+    }
+
+    const draft = page.locator('[data-wb2-review-draft]')
+    const reviewer = draft.locator('[data-wb2-review-reviewer]')
+    const comment = draft.locator('[data-wb2-review-comment]')
+    await expect(reviewer).toHaveValue('')
+    await reviewer.fill('Case A reviewer')
+    await comment.fill('Case A only')
+    await draft.locator('[data-wb2-decision="pass"]').click()
+    const aExport = await exportCurrent()
+    expect(aExport.reviewer_draft).toMatchObject({ decision: 'pass', comment: 'Case A only' })
+
+    await page.locator('[data-wb2-case="failed"]').click()
+    await expect(page.locator('[data-result-verdict]')).toHaveAttribute('data-result-verdict', 'failed')
+    await expect(reviewer).toHaveValue('')
+    await expect(comment).toHaveValue('')
+    const bExport = await exportCurrent()
+    expect(bExport.source_commit_sha).toBe(aExport.source_commit_sha)
+    expect(bExport.source_sha256).not.toBe(aExport.source_sha256)
+    expect(bExport.reviewer_draft).toMatchObject({ decision: 'unreviewed', reviewer: '', comment: '' })
+
+    await reviewer.fill('Case B reviewer')
+    await page.locator('[data-wb2-case="converged"]').click()
+    await expect(reviewer).toHaveValue('Case A reviewer')
+    expect((await exportCurrent()).reviewer_draft).toEqual(aExport.reviewer_draft)
+
+    await page.reload({ waitUntil: 'load' })
+    await expect(reviewer).toHaveValue('Case A reviewer')
+    await page.locator('[data-wb2-case="failed"]').click()
+    await expect(reviewer).toHaveValue('Case B reviewer')
+    expect(await page.evaluate(key => localStorage.getItem(key), legacyKey)).toBe(legacyValue)
+  })
+
   test('reviewer draft persists locally and never becomes an automated verdict', async ({ page }) => {
     await open(page)
     // Automated verdict stays UNAVAILABLE.
@@ -609,15 +699,15 @@ test.describe('Workbench v2 — commercial layout, review draft, benchmarks', ()
   })
 
   test('quota failure retains and exports the exact draft as Session-only', async ({ page }) => {
-    await page.addInitScript(() => {
+    await page.addInitScript((storagePrefix) => {
       const nativeSetItem = Storage.prototype.setItem
       Storage.prototype.setItem = function setItem(key: string, value: string): void {
-        if (String(key).startsWith('wb2-review-draft:')) {
+        if (String(key).startsWith(storagePrefix)) {
           throw new DOMException('SECRET_QUOTA_DETAIL', 'QuotaExceededError')
         }
         nativeSetItem.call(this, key, value)
       }
-    })
+    }, REVIEW_DRAFT_STORAGE_PREFIX)
     await open(page)
 
     const draft = page.locator('[data-wb2-review-draft]')
@@ -648,15 +738,15 @@ test.describe('Workbench v2 — commercial layout, review draft, benchmarks', ()
   })
 
   test('read denial is surfaced as Storage unavailable without leaking exception text', async ({ page }) => {
-    await page.addInitScript(() => {
+    await page.addInitScript((storagePrefix) => {
       const nativeGetItem = Storage.prototype.getItem
       Storage.prototype.getItem = function getItem(key: string): string | null {
-        if (String(key).startsWith('wb2-review-draft:')) {
+        if (String(key).startsWith(storagePrefix)) {
           throw new DOMException('SECRET_STORAGE_DETAIL', 'SecurityError')
         }
         return nativeGetItem.call(this, key)
       }
-    })
+    }, REVIEW_DRAFT_STORAGE_PREFIX)
     await open(page)
 
     const draft = page.locator('[data-wb2-review-draft]')

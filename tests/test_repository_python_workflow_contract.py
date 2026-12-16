@@ -252,6 +252,21 @@ def test_heavy_quality_separates_python_and_readiness_evidence_epochs() -> None:
     assert "persist-credentials: false" in checkout
 
 
+@pytest.mark.parametrize("job_id", ["build-current-state", "verify-current-state"])
+def test_current_product_state_pins_python_runner_pair(job_id: str) -> None:
+    path = ROOT / ".github/workflows/product-state-current.yml"
+    job = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"][job_id]
+
+    assert job["runs-on"] == "ubuntu-24.04"
+    setup_steps = [
+        step
+        for step in job["steps"]
+        if step.get("uses", "").startswith("actions/setup-python@")
+    ]
+    assert len(setup_steps) == 1
+    assert setup_steps[0]["with"]["python-version"] == "3.12.11"
+
+
 def test_current_product_state_records_every_completed_main_nightly_outcome() -> None:
     workflow = (ROOT / ".github" / "workflows" / "product-state-current.yml").read_text(
         encoding="utf-8"

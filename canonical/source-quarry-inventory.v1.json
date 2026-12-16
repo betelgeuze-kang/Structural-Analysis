@@ -13,7 +13,7 @@
     "signature_authority": false,
     "statement": "This is an owner-approved scope disposition, not a semantic-equivalence or implementation claim."
   },
-  "inventory_digest": "sha256:09a2bd926aaa2d10f9ea68cacc2cedc00c28da05a59923906d83c83bb3e94954",
+  "inventory_digest": "sha256:c285a2ec11064be8b009ab2611058f9b153f24d18e435408bc1dbfa29dc4df6c",
   "pull_requests": [
     {
       "allowed_statuses": [
@@ -2157,7 +2157,7 @@
           "blob_sha": "d0d3174a6712f27364faa1a202905be75183984f",
           "change_status": "modified",
           "changes": 532,
-          "current_blob_sha": "d691f34bcd2b722465096b3e17370b50dc7a01b8",
+          "current_blob_sha": "fc4e9b1258d427add05ecbf6a65986cba2aef851",
           "current_relation": "different",
           "deletions": 121,
           "path": "scripts/build_phase1_core_api_contract_artifacts.py",
@@ -2323,7 +2323,7 @@
           "blob_sha": "58d5ac5d5d2258272787a3011b2a3d690e6df857",
           "change_status": "modified",
           "changes": 10,
-          "current_blob_sha": "aebf74a3fc937ca56bfcc51eba1fb93c66aa48a8",
+          "current_blob_sha": "f94e86a00663795de5628f52b0b4b5b88a3c2b0a",
           "current_relation": "different",
           "deletions": 3,
           "path": "scripts/verify-workbench-v2-e2e.mjs",
@@ -2423,7 +2423,7 @@
           "blob_sha": "1d179d323f0a83f0898ce24557f974fec971816f",
           "change_status": "added",
           "changes": 295,
-          "current_blob_sha": "732b39de112d218f244092863c28431a2bb6e153",
+          "current_blob_sha": "298f95be27ec18969c3e1f673f6493c5a58852d1",
           "current_relation": "different",
           "deletions": 0,
           "path": "src/structural_analysis/analyses/linear_static.py",
@@ -2457,7 +2457,7 @@
           "blob_sha": "3e5d733fbce91039c1bbb7303baf386e04ff4bf0",
           "change_status": "added",
           "changes": 365,
-          "current_blob_sha": "e90d6894c068c7c7711a517447ca31e9dcf3df28",
+          "current_blob_sha": "e52199ff78b6bb40d1fb90b3d5d7b5fa367b9552",
           "current_relation": "different",
           "deletions": 0,
           "path": "src/structural_analysis/api/_output_integrity.py",
@@ -2474,7 +2474,7 @@
           "blob_sha": "16b587b624d8291b2851f6e0ed68b38f58b08a6f",
           "change_status": "modified",
           "changes": 35,
-          "current_blob_sha": "18775e1c3637b827f22b333656208baf6c7e4f15",
+          "current_blob_sha": "9f085538d1595a0172ec5b250d46440399b9cde2",
           "current_relation": "different",
           "deletions": 9,
           "path": "src/structural_analysis/api/cli.py",
@@ -2491,7 +2491,7 @@
           "blob_sha": "cf1e4bb7172b72438fd38fa1352d4ffb70817ed7",
           "change_status": "modified",
           "changes": 341,
-          "current_blob_sha": "63207efff6992b8d9e56513b42c272c7545cd17b",
+          "current_blob_sha": "d36ff0ee81213d93c08237fed13d9a3350212cb0",
           "current_relation": "different",
           "deletions": 176,
           "path": "src/structural_analysis/api/core.py",
@@ -2508,7 +2508,7 @@
           "blob_sha": "0af352f9d1cc641268388beb9f838b820084b1ae",
           "change_status": "modified",
           "changes": 526,
-          "current_blob_sha": "142be16c3154ce4132df91ff85246b3ef35a2cfd",
+          "current_blob_sha": "02b0927cdc4a5e3dbf18ae22730ee4dd5996801d",
           "current_relation": "different",
           "deletions": 211,
           "path": "src/structural_analysis/assembly/linear_static.py",
@@ -4623,30 +4623,34 @@
           "blob_sha": "f61fef07a56b0d75e0f3c67bed1e2ed26b70472f",
           "change_status": "added",
           "changes": 0,
-          "current_blob_sha": "f61fef07a56b0d75e0f3c67bed1e2ed26b70472f",
-          "current_relation": "identical",
+          "current_blob_sha": "654d6ecb51f3962083702bd18cc96b72cc480f69",
+          "current_relation": "different",
           "deletions": 0,
           "path": "src/structural_analysis/results/schema.py",
-          "reason": "exact_blob_present",
+          "reason": "owner_scope_retirement",
           "replacement_paths": [
-            "src/structural_analysis/results/schema.py"
+            "docs/adr/010-retire-source-quarry-retained-device-fgmres.md",
+            "README.md",
+            "artifacts/manifests/capabilities.yaml"
           ],
-          "status": "present"
+          "status": "superseded"
         },
         {
           "additions": 0,
           "blob_sha": "440ddab037f637c5c762cb44fdb620bc03bfd1bc",
           "change_status": "added",
           "changes": 0,
-          "current_blob_sha": "440ddab037f637c5c762cb44fdb620bc03bfd1bc",
-          "current_relation": "identical",
+          "current_blob_sha": "c47a88e1d154ba142d1167421602af1dae5cdbd9",
+          "current_relation": "different",
           "deletions": 0,
           "path": "src/structural_analysis/results/validation.py",
-          "reason": "exact_blob_present",
+          "reason": "owner_scope_retirement",
           "replacement_paths": [
-            "src/structural_analysis/results/validation.py"
+            "docs/adr/010-retire-source-quarry-retained-device-fgmres.md",
+            "README.md",
+            "artifacts/manifests/capabilities.yaml"
           ],
-          "status": "present"
+          "status": "superseded"
         },
         {
           "additions": 0,
@@ -5550,15 +5554,17 @@
           "blob_sha": "86bfb779e4bb7c0b6af26a7174e51395281a7839",
           "change_status": "modified",
           "changes": 4,
-          "current_blob_sha": "86bfb779e4bb7c0b6af26a7174e51395281a7839",
-          "current_relation": "identical",
+          "current_blob_sha": "eb85eda6d555d4fbb97b404d039a372814e7d9c8",
+          "current_relation": "different",
           "deletions": 0,
           "path": "src/structural_analysis/schemas/validation_report.schema.json",
-          "reason": "exact_blob_present",
+          "reason": "owner_scope_retirement",
           "replacement_paths": [
-            "src/structural_analysis/schemas/validation_report.schema.json"
+            "docs/adr/010-retire-source-quarry-retained-device-fgmres.md",
+            "README.md",
+            "artifacts/manifests/capabilities.yaml"
           ],
-          "status": "present"
+          "status": "superseded"
         },
         {
           "additions": 194,
@@ -5873,7 +5879,7 @@
           "blob_sha": "1a9ea596e8e2ba2830e92e9622897b6a24a24712",
           "change_status": "added",
           "changes": 63,
-          "current_blob_sha": "7914f02568aabd5e182aa330b7b94ddb440e7b92",
+          "current_blob_sha": "52a85685fb733c01dbbdcf8b6688dd72c3216d89",
           "current_relation": "different",
           "deletions": 0,
           "path": "tests/frontend/workbench-v2-live-provider-guard.spec.ts",
@@ -6061,7 +6067,7 @@
           "blob_sha": "cde95c2d5094b4b9cd0a5cdc27bfc27566701718",
           "change_status": "modified",
           "changes": 240,
-          "current_blob_sha": "2a1bdd4b3cefe930d853c87f45b6325db2eac26c",
+          "current_blob_sha": "252bcd8740d21fa4bc02fdbb702380ffe7413649",
           "current_relation": "different",
           "deletions": 101,
           "path": "tests/test_build_phase1_core_api_contract_artifacts.py",
@@ -7613,15 +7619,17 @@
           "blob_sha": "a99337bd297e477ca7728a90522ca5b2cdee583b",
           "change_status": "added",
           "changes": 98,
-          "current_blob_sha": "a99337bd297e477ca7728a90522ca5b2cdee583b",
-          "current_relation": "identical",
+          "current_blob_sha": "aee3962ecbea6a8564f5b70133248ca8f801e994",
+          "current_relation": "different",
           "deletions": 0,
           "path": "tests/test_result_validation_tolerance.py",
-          "reason": "exact_blob_present",
+          "reason": "owner_scope_retirement",
           "replacement_paths": [
-            "tests/test_result_validation_tolerance.py"
+            "docs/adr/010-retire-source-quarry-retained-device-fgmres.md",
+            "README.md",
+            "artifacts/manifests/capabilities.yaml"
           ],
-          "status": "present"
+          "status": "superseded"
         },
         {
           "additions": 84,
@@ -8073,8 +8081,8 @@
       "source_issue": 144,
       "state": "closed",
       "status_counts": {
-        "present": 70,
-        "superseded": 387
+        "present": 66,
+        "superseded": 391
       }
     }
   ],
